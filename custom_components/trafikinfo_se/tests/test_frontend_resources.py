@@ -171,11 +171,14 @@ async def test_yaml_resources_remain_user_managed(hass, www):
     ).read_bytes() == BUNDLED_CARD.read_bytes()
 
 
-def test_bundled_card_registers_route_card() -> None:
+def test_bundled_card_keeps_saved_routes_but_hides_them_from_the_picker() -> None:
     card_text = BUNDLED_CARD.read_text(encoding="utf-8")
 
-    assert "trafikinfo-se-route-card" in card_text
-    assert "trafikinfo-se-route-card-editor" in card_text
+    assert "customElements.define('trafikinfo-se-route-card'," in card_text
+    assert "customElements.define('trafikinfo-se-route-card-editor'," in card_text
+    assert "type: 'trafikinfo-se-route-card'" not in card_text
+    for kind in ("alert", "viktig-trafikinformation", "road-condition", "traffic-flow"):
+        assert f"type: 'trafikinfo-se-{kind}-card'" in card_text
 
 
 def test_bundled_card_uses_policy_compliant_osm_tiles() -> None:

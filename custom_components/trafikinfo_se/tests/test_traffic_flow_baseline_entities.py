@@ -4,9 +4,8 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
-import pytest
 from homeassistant.helpers import entity_registry as er
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+import pytest
 
 from custom_components.trafikinfo_se import sensor as sensor_module
 from custom_components.trafikinfo_se.const import (
@@ -18,6 +17,7 @@ from custom_components.trafikinfo_se.const import (
     DOMAIN,
     ENTRY_KIND_TRAFFIC_FLOW,
 )
+from custom_components.trafikinfo_se.tests.ha_compat import MockConfigEntry
 from custom_components.trafikinfo_se.tests.test_traffic_flow import TRAFFIC_FLOW_XML
 from custom_components.trafikinfo_se.traffic_flow import (
     TrafficFlowComparison,

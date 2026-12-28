@@ -16,7 +16,9 @@ class CoordinatorLoggingPrivacyTest(unittest.TestCase):
 
         sensitive_log_arguments: list[str] = []
         for node in ast.walk(tree):
-            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            if not isinstance(node, ast.Call) or not isinstance(
+                node.func, ast.Attribute
+            ):
                 continue
             if node.func.attr not in {"debug", "info", "warning", "error", "exception"}:
                 continue

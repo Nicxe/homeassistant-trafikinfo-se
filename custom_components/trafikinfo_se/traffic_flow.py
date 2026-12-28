@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 import logging
 import math
 import re
-import xml.etree.ElementTree as ET
-from dataclasses import dataclass
-from datetime import datetime, timedelta
 from typing import Any
+import xml.etree.ElementTree as ET
 from xml.sax.saxutils import quoteattr
 
 import aiohttp

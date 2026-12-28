@@ -407,14 +407,14 @@ class TrafikinfoSeAlertCard extends LitElement {
     // Rensa timers för att undvika minnesläckor
     clearTimeout(this._holdTimer);
     clearTimeout(this._tapTimer);
-    if (this._mapInitFrame) {
-      cancelAnimationFrame(this._mapInitFrame);
-      this._mapInitFrame = 0;
-    }
     this._clearMaps();
   }
 
   _clearMaps() {
+    if (this._mapInitFrame) {
+      cancelAnimationFrame(this._mapInitFrame);
+      this._mapInitFrame = 0;
+    }
     for (const [, entry] of this._maps.entries()) {
       try {
         entry?.map?.remove?.();
@@ -1784,6 +1784,10 @@ class TrafikinfoSeAlertCard extends LitElement {
         dismissed_count_one: '1 dismissed',
         restore_all: 'Restore all',
         route_no_data: 'No travel time data',
+        route_ended: 'Travel times have ended.',
+        route_remove_before_may: 'Remove this card before 1 May 2027.',
+        route_remove: 'Remove this card from your dashboard.',
+        route_repairs: 'For help with remaining routes, go to Settings → System → Repairs.',
         status_freeflow: 'Free flow',
         status_heavy: 'Heavy traffic',
         status_congested: 'Congested',
@@ -1832,6 +1836,10 @@ class TrafikinfoSeAlertCard extends LitElement {
         dismissed_count_one: '1 dold',
         restore_all: 'Återställ alla',
         route_no_data: 'Ingen restidsdata',
+        route_ended: 'Restiderna har upphört.',
+        route_remove_before_may: 'Ta bort kortet före den 1 maj 2027.',
+        route_remove: 'Ta bort kortet från instrumentpanelen.',
+        route_repairs: 'Se Reparationer under Inställningar → System för hjälp med kvarvarande rutter.',
         status_freeflow: 'Normalt flöde',
         status_heavy: 'Tät trafik',
         status_congested: 'Köer',
@@ -2052,6 +2060,15 @@ class TrafikinfoSeViktigTrafikinformationCard extends TrafikinfoSeAlertCard {
   }
 }
 
+// Midnight in Europe/Stockholm, independently of the browser's time zone.
+const ROUTE_DATA_END = Date.parse('2027-02-01T00:00:00+01:00');
+const ROUTE_TRANSITION_END = Date.parse('2027-05-01T00:00:00+02:00');
+
+function routeRemovalNotice(now = Date.now()) {
+  if (now < ROUTE_DATA_END) return null;
+  return now < ROUTE_TRANSITION_END ? 'route_remove_before_may' : 'route_remove';
+}
+
 class TrafikinfoSeRouteCard extends TrafikinfoSeAlertCard {
   static styles = [
     TrafikinfoSeAlertCard.styles,
@@ -2144,7 +2161,55 @@ class TrafikinfoSeRouteCard extends TrafikinfoSeAlertCard {
     `,
   ];
 
+  connectedCallback() {
+    super.connectedCallback();
+    document.addEventListener('visibilitychange', this._checkRouteDeadline);
+    window.addEventListener('pageshow', this._checkRouteDeadline);
+    window.addEventListener('online', this._checkRouteDeadline);
+    this._checkRouteDeadline();
+  }
+
+  disconnectedCallback() {
+    document.removeEventListener('visibilitychange', this._checkRouteDeadline);
+    window.removeEventListener('pageshow', this._checkRouteDeadline);
+    window.removeEventListener('online', this._checkRouteDeadline);
+    clearTimeout(this._routeTimer);
+    this._lastRouteNotice = undefined;
+    super.disconnectedCallback();
+  }
+
+  _checkRouteDeadline = () => {
+    clearTimeout(this._routeTimer);
+    const now = Date.now();
+    const notice = routeRemovalNotice(now);
+    if (notice !== this._lastRouteNotice) {
+      this._lastRouteNotice = notice;
+      this._lastRouteKey = undefined;
+      if (notice) this._clearMaps();
+      this.requestUpdate();
+    }
+
+    // Both deadlines can be more than a browser timer's maximum delay away.
+    const next = now < ROUTE_DATA_END ? ROUTE_DATA_END : ROUTE_TRANSITION_END;
+    if (now < next) {
+      this._routeTimer = setTimeout(this._checkRouteDeadline, Math.min(next - now, 86_400_000));
+    }
+  };
+
+  _clearMaps() {
+    if (this._routeResizeFrame) {
+      cancelAnimationFrame(this._routeResizeFrame);
+      this._routeResizeFrame = 0;
+    }
+    super._clearMaps();
+  }
+
   setConfig(config) {
+    if (routeRemovalNotice()) {
+      // Old entity and map settings must never prevent removal guidance.
+      this.config = config || {};
+      return;
+    }
     const hasSingle = Boolean(config?.entity);
     const hasMultiple = Array.isArray(config?.entities) && config.entities.length > 0;
     if (!hasSingle && !hasMultiple) throw new Error('You must specify one or more entities.');
@@ -2192,6 +2257,7 @@ class TrafikinfoSeRouteCard extends TrafikinfoSeAlertCard {
   }
 
   getCardSize() {
+    if (routeRemovalNotice()) return 2;
     const count = Math.max(this._routeItems().length, 1);
     const base = (this._showHeader() ? 1 : 0) + count;
     const showMap = this.config?.view_mode === 'detail'
@@ -2203,7 +2269,8 @@ class TrafikinfoSeRouteCard extends TrafikinfoSeAlertCard {
   shouldUpdate(changed) {
     if (changed.has('config')) return true;
     if (changed.has('hass')) {
-      const key = JSON.stringify(
+      const notice = routeRemovalNotice();
+      const key = notice ? this._t(notice) : JSON.stringify(
         this._routeItems().map((item) => [
           item.entityId,
           item.routeId,
@@ -2228,12 +2295,27 @@ class TrafikinfoSeRouteCard extends TrafikinfoSeAlertCard {
   }
 
   updated() {
-    this._scheduleMapInit(() => this._maybeInitRouteMap());
+    if (routeRemovalNotice()) {
+      this._clearMaps();
+      return;
+    }
+    if (this.isConnected) this._scheduleMapInit(() => this._maybeInitRouteMap());
   }
 
   render() {
     if (!this.hass || !this.config) return html``;
     const t = this._t.bind(this);
+    const notice = routeRemovalNotice();
+    if (notice) {
+      return html`
+        <ha-card>
+          <div class="alert" role="status">
+            <ha-icon icon="mdi:information-outline"></ha-icon>
+            <div><strong>${t('route_ended')}</strong> ${t(notice)} ${t('route_repairs')}</div>
+          </div>
+        </ha-card>
+      `;
+    }
     const routes = this._routeItems();
     const firstRoute = routes[0];
     const header = this._showHeader()
@@ -2505,7 +2587,7 @@ class TrafikinfoSeRouteCard extends TrafikinfoSeAlertCard {
   }
 
   _maybeInitRouteMap() {
-    if (!this.renderRoot) return;
+    if (routeRemovalNotice() || !this.isConnected || !this.renderRoot) return;
 
     const detailMode = this.config?.view_mode === 'detail';
     const routes = this._routeItems().filter((route) => !!route.geometry);
@@ -2519,6 +2601,7 @@ class TrafikinfoSeRouteCard extends TrafikinfoSeAlertCard {
       if (el) {
         activeKeys.add(key);
         this._ensureLeafletAndRenderRouteCollection(key, el, routes).catch(() => {
+          if (routeRemovalNotice() || !el.isConnected) return;
           const statusEl = this.renderRoot?.querySelector?.(`#trafikinfo-route-map-status-${this._sanitizeDomId(key)}`);
           if (statusEl) {
             statusEl.textContent = this._t('map_failed');
@@ -2536,13 +2619,14 @@ class TrafikinfoSeRouteCard extends TrafikinfoSeAlertCard {
   }
 
   async _ensureLeafletAndRenderRouteCollection(key, containerEl, routes) {
+    if (routeRemovalNotice() || !containerEl.isConnected) return;
     this._ensureLeafletCssInShadowRoot();
     const statusId = `trafikinfo-route-map-status-${this._sanitizeDomId(key)}`;
     if (!(window.L && window.L.map)) {
       this._setMapStatusKey(statusId, 'map_loading_leaflet');
     }
     const L = await this._ensureLeaflet();
-    if (!L) return;
+    if (!L || routeRemovalNotice() || !containerEl.isConnected || containerEl.dataset.mapKey !== key) return;
 
     const routeSegments = routes
       .map((route) => ({
@@ -2609,7 +2693,10 @@ class TrafikinfoSeRouteCard extends TrafikinfoSeAlertCard {
         }
       } catch (e) {}
       entry.zoomKey = zoomKey;
-      requestAnimationFrame(() => {
+      if (this._routeResizeFrame) cancelAnimationFrame(this._routeResizeFrame);
+      this._routeResizeFrame = requestAnimationFrame(() => {
+        this._routeResizeFrame = 0;
+        if (routeRemovalNotice() || !containerEl.isConnected) return;
         try { entry.map.invalidateSize(); } catch (e) {}
       });
     }
@@ -4621,13 +4708,6 @@ window.customCards.push({
   type: 'trafikinfo-se-viktig-trafikinformation-card',
   name: 'Trafikinfo SE – Viktig trafikinformation',
   description: 'Använd med sensor.trafikinfo_se_viktig_trafikinformation.',
-  preview: true,
-});
-
-window.customCards.push({
-  type: 'trafikinfo-se-route-card',
-  name: 'Trafikinfo SE – Restid på rutt',
-  description: 'Använd med en eller flera TravelTimeRoute-sensorer för att visa restid, avvikelse, trafikstatus och en gemensam karta för valda Trafikverket-rutter.',
   preview: true,
 });
 

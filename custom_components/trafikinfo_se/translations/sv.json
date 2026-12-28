@@ -1,4 +1,18 @@
 {
+  "issues": {
+    "travel_time_route_deprecated": {
+      "title": "Restiderna för {entry_title} upphör den 1 februari 2027",
+      "description": "Trafikverket slutar uppdatera restider för den här rutten. Den 1 februari blir sensorerna otillgängliga. Restidskortet visar då ett meddelande fram till den 1 maj. Se över dina automationer före den 1 februari och ta bort kortet före den 1 maj.\n\n1. Se över automationer, skript och mallar som använder Restid{travel_time}, Försening{delay} eller Trafikstatus{traffic_status}. Ändra eller ta bort berörda referenser.\n2. Ta bort rutten från restidskort som visar flera rutter. Ta bort hela kortet om det är den sista rutten eller om korttypen har upphört.\n3. Gå till Inställningar → Enheter och tjänster → Trafikinfo SE. Ta bara bort ruttposten `{entry_title}`."
+    },
+    "travel_time_route_unavailable": {
+      "title": "Restiderna för {entry_title} har upphört",
+      "description": "Sedan den 1 februari 2027 är ruttsensorerna otillgängliga. Ta bort restidskortet före den 1 maj 2027. Därefter kan det visas som ett okänt kort.\n\n1. Se över automationer, skript och mallar som använder Restid{travel_time}, Försening{delay} eller Trafikstatus{traffic_status}. Ändra eller ta bort berörda referenser.\n2. Ta bort rutten från restidskort som visar flera rutter. Ta bort hela kortet om det är den sista rutten eller om korttypen har upphört.\n3. Gå till Inställningar → Enheter och tjänster → Trafikinfo SE. Ta bara bort ruttposten `{entry_title}`."
+    },
+    "travel_time_route_retired": {
+      "title": "Ta bort den gamla ruttposten {entry_title}",
+      "description": "Stödet för restidssensorerna och kortet har upphört. Den här posten hämtar inga data. Om ett kort visas som okänt kan du hitta det i instrumentpanelens redigeringsläge med hjälp av korttypen `custom:trafikinfo-se-route-card`.\n\n1. Se över automationer, skript och mallar som använder Restid{travel_time}, Försening{delay} eller Trafikstatus{traffic_status}. Ändra eller ta bort berörda referenser.\n2. Ta bort rutten från restidskort som visar flera rutter. Ta bort hela kortet om det är den sista rutten eller om korttypen har upphört.\n3. Gå till Inställningar → Enheter och tjänster → Trafikinfo SE. Ta bara bort ruttposten `{entry_title}`."
+    }
+  },
   "config": {
     "step": {
       "user": {
@@ -17,7 +31,7 @@
       },
       "entry_kind": {
         "title": "Trafikinfo SE",
-        "description": "Välj om den här posten ska följa trafikhändelser, aktuellt väglag, trafikflöde eller restid för en fördefinierad Trafikverket-rutt.",
+        "description": "Välj om den här posten ska följa trafikhändelser, aktuellt väglag eller trafikflöde.",
         "data": {
           "entry_kind": "Typ av post"
         }
@@ -57,21 +71,6 @@
         "description": "Avståndet räknas från din valda kartposition. Riktningen, till exempel norrgående, gäller trafiken och anger inte var mätplatsen ligger. Närliggande körfältsdetektorer på samma plats kombineras. I nästa steg kan du öppna den valda mätplatsens position på en karta innan du sparar.\n\nDu kan även utforska [Trafikverkets karta]({trafikverket_map_url}) via fliken TIKK. Den innehåller även historiska mätningar, och alla punkter är inte nödvändigtvis tillgängliga här.",
         "data": {
           "traffic_flow_site_ids": "Mätplats",
-          "name": "Namn"
-        }
-      },
-      "travel_time_route_scope": {
-        "title": "Trafikinfo SE",
-        "description": "Bläddra bland Trafikverkets fördefinierade restidsrutter. Täckningen är just nu främst koncentrerad till Stockholm, med mindre täckning i Västra Götaland och Skåne.",
-        "data": {
-          "route_catalog_county": "Ruttkatalog"
-        }
-      },
-      "travel_time_route": {
-        "title": "Trafikinfo SE",
-        "description": "Välj en fördefinierad Trafikverket-rutt och ange vid behov ett eget namn för posten.",
-        "data": {
-          "route_id": "Rutt",
           "name": "Namn"
         }
       },
@@ -153,21 +152,6 @@
           "name": "Namn"
         }
       },
-      "reconfigure_travel_time_route_scope": {
-        "title": "Trafikinfo SE",
-        "description": "Välj vilken del av Trafikverkets fördefinierade ruttkatalog du vill bläddra i.",
-        "data": {
-          "route_catalog_county": "Ruttkatalog"
-        }
-      },
-      "reconfigure_travel_time_route": {
-        "title": "Trafikinfo SE",
-        "description": "Välj en ny fördefinierad rutt och byt vid behov namn på posten.",
-        "data": {
-          "route_id": "Rutt",
-          "name": "Namn"
-        }
-      },
       "reconfigure_coordinate": {
         "title": "Trafikinfo SE",
         "description": "Uppdatera koordinat- och radiefiltrering.",
@@ -218,15 +202,15 @@
     "error": {
       "cannot_connect": "Kunde inte ansluta.",
       "invalid_auth": "Ogiltig API-nyckel.",
-      "invalid_route": "Välj en giltig rutt.",
       "invalid_traffic_flow_site": "Välj en giltig mätplats för trafikflöde.",
       "missing_counties": "Välj minst ett län (eller 'Hela Sverige').",
       "no_traffic_flow_sites": "Inga mätplatser för trafikflöde hittades i det valda sökområdet.",
-      "no_routes_found": "Inga rutter hittades för det valda katalogområdet.",
       "unknown": "Oväntat fel."
     },
     "abort": {
-      "reauth_successful": "API-nyckeln uppdaterades."
+      "reauth_successful": "API-nyckeln uppdaterades.",
+      "route_setup_closed": "Det går inte längre att lägga till eller byta restidsrutt. Trafikverket slutar uppdatera restider den 1 februari 2027.",
+      "route_updates_ended": "Restiderna har upphört. Se Inställningar → System → Reparationer för hjälp med att ta bort ruttposten."
     }
   },
   "options": {
@@ -276,7 +260,7 @@
       },
       "route": {
         "title": "Trafikinfo SE alternativ",
-        "description": "Byt namn på restidsposten. Använd omkonfigurera om du vill välja en annan rutt.",
+        "description": "Här kan du byta namn på ruttposten. Restiderna upphör den 1 februari 2027.",
         "data": {
           "name": "Namn"
         }
@@ -291,6 +275,9 @@
     },
     "error": {
       "missing_counties": "Välj minst ett län (eller 'Hela Sverige')."
+    },
+    "abort": {
+      "route_updates_ended": "Restiderna har upphört. Se Inställningar → System → Reparationer för hjälp med att ta bort ruttposten."
     }
   },
   "entity": {

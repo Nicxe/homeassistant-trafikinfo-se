@@ -1,4 +1,18 @@
 {
+  "issues": {
+    "travel_time_route_deprecated": {
+      "title": "Travel times for {entry_title} end on 1 February 2027",
+      "description": "Trafikverket will stop updating travel times for this route. On 1 February the sensors will become unavailable. The card will show a notice until 1 May. Review your automations before 1 February and remove the card before 1 May.\n\n1. Review automations, scripts and templates that use Travel time{travel_time}, Delay{delay} or Traffic status{traffic_status}. Update or remove those references.\n2. Remove this route from cards that show several routes. Remove the whole card if this is its last route or the card type is no longer supported.\n3. Go to Settings → Devices & services → Trafikinfo SE. Remove only the route entry `{entry_title}`."
+    },
+    "travel_time_route_unavailable": {
+      "title": "Travel times for {entry_title} have ended",
+      "description": "The route sensors have been unavailable since 1 February 2027. Remove the travel time card before 1 May 2027. After that, it may appear as an unknown card.\n\n1. Review automations, scripts and templates that use Travel time{travel_time}, Delay{delay} or Traffic status{traffic_status}. Update or remove those references.\n2. Remove this route from cards that show several routes. Remove the whole card if this is its last route or the card type is no longer supported.\n3. Go to Settings → Devices & services → Trafikinfo SE. Remove only the route entry `{entry_title}`."
+    },
+    "travel_time_route_retired": {
+      "title": "Remove the old route entry {entry_title}",
+      "description": "Support for the travel time sensors and card has ended. This entry no longer retrieves data. If a card appears as unknown, edit the dashboard and look for the card type `custom:trafikinfo-se-route-card`.\n\n1. Review automations, scripts and templates that use Travel time{travel_time}, Delay{delay} or Traffic status{traffic_status}. Update or remove those references.\n2. Remove this route from cards that show several routes. Remove the whole card if this is its last route or the card type is no longer supported.\n3. Go to Settings → Devices & services → Trafikinfo SE. Remove only the route entry `{entry_title}`."
+    }
+  },
   "config": {
     "step": {
       "user": {
@@ -17,7 +31,7 @@
       },
       "entry_kind": {
         "title": "Trafikinfo SE",
-        "description": "Choose whether this entry should track traffic incidents, current road conditions, traffic flow, or travel time for one predefined Trafikverket route.",
+        "description": "Choose whether this entry should track traffic incidents, current road conditions, or traffic flow.",
         "data": {
           "entry_kind": "Entry type"
         }
@@ -57,21 +71,6 @@
         "description": "Distance is measured from your chosen map position. The direction, such as northbound, describes the traffic, not where the site is located. Nearby lane detectors at the same site are combined. In the next step you can open the selected site’s location on a map before saving.\n\nYou can also explore [Trafikverket’s map]({trafikverket_map_url}) using the TIKK tab. It also includes historical measurements, and not all points are necessarily available here.",
         "data": {
           "traffic_flow_site_ids": "Measurement site",
-          "name": "Name"
-        }
-      },
-      "travel_time_route_scope": {
-        "title": "Trafikinfo SE",
-        "description": "Browse Trafikverket's predefined travel time routes. Coverage is currently concentrated in Stockholm, with smaller coverage in Västra Götaland and Skåne.",
-        "data": {
-          "route_catalog_county": "Route catalog area"
-        }
-      },
-      "travel_time_route": {
-        "title": "Trafikinfo SE",
-        "description": "Select one predefined Trafikverket route and optionally give the entry a custom name.",
-        "data": {
-          "route_id": "Route",
           "name": "Name"
         }
       },
@@ -153,21 +152,6 @@
           "name": "Name"
         }
       },
-      "reconfigure_travel_time_route_scope": {
-        "title": "Trafikinfo SE",
-        "description": "Choose which part of Trafikverket's predefined route catalog you want to browse.",
-        "data": {
-          "route_catalog_county": "Route catalog area"
-        }
-      },
-      "reconfigure_travel_time_route": {
-        "title": "Trafikinfo SE",
-        "description": "Select a new predefined route and optionally rename the entry.",
-        "data": {
-          "route_id": "Route",
-          "name": "Name"
-        }
-      },
       "reconfigure_coordinate": {
         "title": "Trafikinfo SE",
         "description": "Update coordinate and radius filtering.",
@@ -218,15 +202,15 @@
     "error": {
       "cannot_connect": "Failed to connect.",
       "invalid_auth": "Invalid API key.",
-      "invalid_route": "Select a valid route.",
       "invalid_traffic_flow_site": "Select a valid traffic-flow measurement site.",
       "missing_counties": "Select at least one county (or 'Sweden').",
       "no_traffic_flow_sites": "No traffic-flow measurement sites were found for the selected search area.",
-      "no_routes_found": "No routes were found for the selected catalog area.",
       "unknown": "Unexpected error."
     },
     "abort": {
-      "reauth_successful": "The API key was updated successfully."
+      "reauth_successful": "The API key was updated successfully.",
+      "route_setup_closed": "You can no longer add or change a travel time route. Trafikverket will stop updating travel times on 1 February 2027.",
+      "route_updates_ended": "Travel times have ended. Go to Settings → System → Repairs for help removing the route entry."
     }
   },
   "options": {
@@ -276,7 +260,7 @@
       },
       "route": {
         "title": "Trafikinfo SE options",
-        "description": "Rename the travel time route entry. Use reconfigure if you want to select a different route.",
+        "description": "You can rename this route entry. Travel times end on 1 February 2027.",
         "data": {
           "name": "Name"
         }
@@ -291,6 +275,9 @@
     },
     "error": {
       "missing_counties": "Select at least one county (or 'Sweden')."
+    },
+    "abort": {
+      "route_updates_ended": "Travel times have ended. Go to Settings → System → Repairs for help removing the route entry."
     }
   },
   "entity": {
