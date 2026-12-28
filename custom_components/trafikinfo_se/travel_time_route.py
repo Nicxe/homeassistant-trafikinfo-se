@@ -7,14 +7,12 @@ from dataclasses import dataclass
 from datetime import datetime
 import logging
 from typing import Any
-from urllib.parse import quote
 import xml.etree.ElementTree as ET
 
 import aiohttp
-import async_timeout
-
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import aiohttp_client
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -34,6 +32,7 @@ from .coordinator import (
     TrafikinfoError,
     TrafikinfoParseError,
 )
+from .route_retirement import RoutePhase, get_route_phase
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -82,20 +81,6 @@ def _as_dt(value: str | None) -> datetime | None:
     if value is None:
         return None
     return dt_util.parse_datetime(value)
-
-
-@dataclass(frozen=True, slots=True)
-class TravelTimeRouteCatalogEntry:
-    """A selectable TravelTimeRoute from Trafikverket."""
-
-    route_id: str
-    name: str
-    county_no: int | None
-
-    def option_label(self) -> str:
-        if self.county_no is None:
-            return self.name
-        return f"{self.name} (county {self.county_no})"
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,38 +153,6 @@ def _parse_error_message(root: ET.Element) -> str | None:
     return msg.strip() if isinstance(msg, str) and msg.strip() else None
 
 
-def build_route_catalog_request_xml(
-    api_key: str, *, county_no: str | None = None, limit: int = 2000
-) -> str:
-    """Build a route catalog request for config/reconfigure flows."""
-
-    county_filter = ""
-    county_no = _strip(county_no)
-    if county_no and county_no != "all":
-        county_filter = f'<EQ name="CountyNo" value="{quote(county_no, safe="")}" />'
-
-    filter_body = (
-        "<FILTER><AND>"
-        '<EQ name="Deleted" value="false" />'
-        f"{county_filter}"
-        "</AND></FILTER>"
-    )
-
-    return (
-        '<?xml version="1.0" encoding="utf-8"?>'
-        "<REQUEST>"
-        f'<LOGIN authenticationkey="{api_key}" />'
-        f'<QUERY objecttype="TravelTimeRoute" namespace="Road.TrafficInfo" '
-        f'schemaversion="{TRAVEL_TIME_ROUTE_SCHEMA_VERSION}" limit="{int(limit)}">'
-        f"{filter_body}"
-        "<INCLUDE>Id</INCLUDE>"
-        "<INCLUDE>Name</INCLUDE>"
-        "<INCLUDE>CountyNo</INCLUDE>"
-        "</QUERY>"
-        "</REQUEST>"
-    )
-
-
 def build_route_request_xml(api_key: str, *, route_id: str) -> str:
     """Build a request for one selected TravelTimeRoute."""
 
@@ -235,40 +188,6 @@ def build_route_request_xml(api_key: str, *, route_id: str) -> str:
     )
 
 
-def parse_route_catalog_response(xml_text: str) -> list[TravelTimeRouteCatalogEntry]:
-    """Parse a route catalog response."""
-
-    try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError as err:
-        raise TrafikinfoParseError(f"Invalid XML from Trafikverket: {err}") from err
-
-    err_msg = _parse_error_message(root)
-    if err_msg:
-        if "authentication" in err_msg.lower() or "invalid key" in err_msg.lower():
-            raise TrafikinfoAuthenticationError(
-                f"Authentication failed: {err_msg.strip()}"
-            )
-        raise TrafikinfoAPIError(f"Trafikverket API error: {err_msg.strip()}")
-
-    routes: list[TravelTimeRouteCatalogEntry] = []
-    for route in root.findall(".//{*}TravelTimeRoute"):
-        route_id = _strip(route.findtext("./{*}Id"))
-        name = _strip(route.findtext("./{*}Name"))
-        if not route_id or not name:
-            continue
-        routes.append(
-            TravelTimeRouteCatalogEntry(
-                route_id=route_id,
-                name=name,
-                county_no=_as_int(route.findtext("./{*}CountyNo")),
-            )
-        )
-
-    routes.sort(key=lambda item: (item.county_no or 0, item.name.lower(), item.route_id))
-    return routes
-
-
 def parse_route_response(xml_text: str) -> TravelTimeRouteSnapshot | None:
     """Parse a selected TravelTimeRoute response."""
 
@@ -300,9 +219,7 @@ def parse_route_response(xml_text: str) -> TravelTimeRouteSnapshot | None:
 
     travel_time_s = _as_float(route.findtext("./{*}TravelTime"))
     free_flow_s = _as_float(route.findtext("./{*}FreeFlowTravelTime"))
-    expected_free_flow_s = _as_float(
-        route.findtext("./{*}ExpectedFreeFlowTravelTime")
-    )
+    expected_free_flow_s = _as_float(route.findtext("./{*}ExpectedFreeFlowTravelTime"))
     delay_s = None
     delay_percent = None
     if travel_time_s is not None and free_flow_s is not None:
@@ -338,7 +255,7 @@ def parse_route_response(xml_text: str) -> TravelTimeRouteSnapshot | None:
 
 async def _async_post_xml(hass: HomeAssistant, payload: str) -> str:
     session = aiohttp_client.async_get_clientsession(hass)
-    async with async_timeout.timeout(20):
+    async with asyncio.timeout(20):
         async with session.post(
             TRAFIKVERKET_DATACACHE_URL,
             data=payload.encode("utf-8"),
@@ -354,31 +271,12 @@ async def _async_post_xml(hass: HomeAssistant, payload: str) -> str:
                 )
             if resp.status != 200:
                 raise TrafikinfoAPIError(
-                    f"Trafikverket API returned HTTP {resp.status}: {text[:300]}"
+                    f"Trafikverket API returned HTTP {resp.status}"
                 )
             return text
 
 
-async def async_fetch_route_catalog(
-    hass: HomeAssistant, api_key: str, *, county_no: str | None = None
-) -> list[TravelTimeRouteCatalogEntry]:
-    """Fetch a selectable route catalog for the config flow."""
-
-    payload = build_route_catalog_request_xml(api_key, county_no=county_no)
-    try:
-        response_text = await _async_post_xml(hass, payload)
-        return parse_route_catalog_response(response_text)
-    except TrafikinfoError:
-        raise
-    except asyncio.TimeoutError as err:
-        raise TrafikinfoAPIError("Request timeout - Trafikverket API not responding") from err
-    except aiohttp.ClientError as err:
-        raise TrafikinfoAPIError(f"Connection error: {err}") from err
-
-
-class TravelTimeRouteCoordinator(
-    DataUpdateCoordinator[TravelTimeRouteSnapshot | None]
-):
+class TravelTimeRouteCoordinator(DataUpdateCoordinator[TravelTimeRouteSnapshot | None]):
     """Fetch one selected TravelTimeRoute."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -389,7 +287,12 @@ class TravelTimeRouteCoordinator(
             hass,
             logger=_LOGGER,
             name=f"{DOMAIN}_travel_time_route",
-            update_interval=DEFAULT_TRAVEL_TIME_ROUTE_SCAN_INTERVAL,
+            config_entry=entry,
+            update_interval=(
+                DEFAULT_TRAVEL_TIME_ROUTE_SCAN_INTERVAL
+                if get_route_phase() is RoutePhase.WARNING
+                else None
+            ),
             always_update=False,
         )
 
@@ -398,24 +301,30 @@ class TravelTimeRouteCoordinator(
         return self._route_id
 
     async def _async_update_data(self) -> TravelTimeRouteSnapshot | None:
+        if get_route_phase() is not RoutePhase.WARNING:
+            self.update_interval = None
+            return None
         if not self._api_key:
-            raise UpdateFailed("Missing API key")
+            raise ConfigEntryAuthFailed("Missing API key")
         if not self._route_id:
             raise UpdateFailed("Missing route id")
 
         payload = build_route_request_xml(self._api_key, route_id=self._route_id)
         try:
             response_text = await _async_post_xml(self.hass, payload)
+            if get_route_phase() is not RoutePhase.WARNING:
+                # A request started in January can finish after the feed closes.
+                self.update_interval = None
+                return None
             return parse_route_response(response_text)
-        except TrafikinfoError as err:
+        except (TrafikinfoError, TimeoutError, aiohttp.ClientError) as err:
+            if get_route_phase() is not RoutePhase.WARNING:
+                self.update_interval = None
+                return None
+            if isinstance(err, TrafikinfoAuthenticationError):
+                raise ConfigEntryAuthFailed("Invalid API key") from err
+            if isinstance(err, TimeoutError):
+                raise UpdateFailed(
+                    "Request timeout - Trafikverket API not responding"
+                ) from err
             raise UpdateFailed(str(err)) from err
-        except asyncio.TimeoutError:
-            raise UpdateFailed(
-                "Request timeout - Trafikverket API not responding"
-            ) from None
-        except aiohttp.ClientError as err:
-            raise UpdateFailed(f"Connection error: {err}") from err
-        except Exception as err:
-            raise UpdateFailed(
-                f"Unexpected error fetching Trafikverket travel time data: {err}"
-            ) from err

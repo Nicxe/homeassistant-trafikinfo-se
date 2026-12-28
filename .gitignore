@@ -14,3 +14,11 @@ __pycache__/
 !/custom_components/trafikinfo_se/tests/test_traffic_flow_baseline.py
 !/custom_components/trafikinfo_se/tests/test_traffic_flow_baseline_entities.py
 !/custom_components/trafikinfo_se/tests/test_coordinator_logging.py
+!/custom_components/trafikinfo_se/tests/ha_compat.py
+!/custom_components/trafikinfo_se/tests/test_travel_time_route.py
+!/custom_components/trafikinfo_se/tests/test_sensor_recorder.py
+!/custom_components/trafikinfo_se/tests/test_route_retirement.py
+!/custom_components/trafikinfo_se/tests/test_route_issues.py
+!/custom_components/trafikinfo_se/tests/test_route_config_flow.py
+!/custom_components/trafikinfo_se/tests/conftest.py
+!/custom_components/trafikinfo_se/tests/test_notification_blueprint.py

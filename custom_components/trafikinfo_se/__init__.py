@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
+from datetime import datetime
+import logging
 from time import monotonic
 from typing import TYPE_CHECKING
 
-import homeassistant.helpers.config_validation as cv
-import voluptuous as vol
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import entity_registry as er
-from homeassistant.util import dt as dt_util
-from homeassistant.util import slugify
+import homeassistant.helpers.config_validation as cv
+from homeassistant.helpers.event import async_track_point_in_utc_time
+from homeassistant.util import dt as dt_util, slugify
+import voluptuous as vol
 
 from .const import (
     ATTR_ENTRY_ID,
@@ -23,7 +25,6 @@ from .const import (
     CONF_DISMISSED_EVENTS,
     CONF_ENTRY_KIND,
     CONF_MESSAGE_TYPES,
-    CONF_ROUTE_ID,
     DEFAULT_MESSAGE_TYPES,
     DOMAIN,
     ENTRY_KIND_INCIDENT,
@@ -37,6 +38,18 @@ from .const import (
 from .coordinator import TrafikinfoCoordinator
 from .frontend import async_setup_frontend
 from .road_condition import RoadConditionCoordinator
+from .route_issues import (
+    async_delete_route_issue,
+    async_setup_route_issue,
+    async_update_route_issue,
+)
+from .route_retirement import (
+    ROUTE_DATA_END,
+    ROUTE_TRANSITION_END,
+    RoutePhase,
+    get_route_phase,
+    is_route_entry,
+)
 from .traffic_flow import TrafficFlowCoordinator
 from .travel_time_route import TravelTimeRouteCoordinator
 
@@ -96,22 +109,70 @@ def _get_dismissed_events(entry: ConfigEntry) -> dict[str, dict]:
 
 def _get_entry_kind(entry: ConfigEntry) -> str:
     """Return the normalized entry kind for a config entry."""
-    entry_kind = str(entry.data.get(CONF_ENTRY_KIND, ENTRY_KIND_INCIDENT))
-    if entry_kind not in (
-        ENTRY_KIND_INCIDENT,
-        ENTRY_KIND_ROAD_CONDITION,
-        ENTRY_KIND_TRAFFIC_FLOW,
-        ENTRY_KIND_TRAVEL_TIME_ROUTE,
-    ):
-        return ENTRY_KIND_INCIDENT
-    return entry_kind
+    if is_route_entry(entry):
+        return ENTRY_KIND_TRAVEL_TIME_ROUTE
+    entry_kind = entry.data.get(CONF_ENTRY_KIND)
+    if entry_kind in (ENTRY_KIND_ROAD_CONDITION, ENTRY_KIND_TRAFFIC_FLOW):
+        return entry_kind
+    return ENTRY_KIND_INCIDENT
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Set up the integration (YAML is not supported)."""
     await async_setup_frontend(hass)
     await _async_register_services(hass)
+    _async_schedule_route_transitions(hass)
     return True
+
+
+@callback
+def _async_schedule_route_transitions(hass: HomeAssistant) -> None:
+    """Keep the deadline independent of first refresh, retry and entry unload."""
+    if not any(is_route_entry(e) for e in hass.config_entries.async_entries(DOMAIN)):
+        return
+
+    @callback
+    def transition(_now: datetime) -> None:
+        for entry in hass.config_entries.async_entries(
+            DOMAIN, include_ignore=False, include_disabled=False
+        ):
+            if not is_route_entry(entry) or entry.state not in (
+                ConfigEntryState.LOADED,
+                ConfigEntryState.SETUP_IN_PROGRESS,
+                ConfigEntryState.SETUP_ERROR,
+                ConfigEntryState.SETUP_RETRY,
+            ):
+                continue
+            if entry.state is ConfigEntryState.LOADED:
+                coordinator = entry.runtime_data.travel_time_route_coordinator
+                if coordinator is not None:
+                    # Clear stale state synchronously, before waiting for reload.
+                    coordinator.update_interval = None
+                    coordinator.async_set_updated_data(None)
+            # Core cancels pending setup retries and serializes with ongoing setup.
+            hass.config_entries.async_schedule_reload(entry.entry_id)
+
+    now = dt_util.utcnow()
+    timers = [
+        async_track_point_in_utc_time(hass, transition, deadline)
+        for deadline in (ROUTE_DATA_END, ROUTE_TRANSITION_END)
+        if deadline > now
+    ]
+    if not timers:
+        return
+
+    @callback
+    def cancel_timers(_event: Event) -> None:
+        for cancel in timers:
+            cancel()
+
+    hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, cancel_timers)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Clear the issue only on manual removal, including on older Core."""
+    if is_route_entry(entry):
+        async_delete_route_issue(hass, entry)
 
 
 async def _async_register_services(hass: HomeAssistant) -> None:
@@ -215,7 +276,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: TrafikinfoConfigEntry) -
     route_coordinator: TravelTimeRouteCoordinator | None = None
 
     if entry_kind == ENTRY_KIND_TRAVEL_TIME_ROUTE:
+        phase = get_route_phase()
+        async_setup_route_issue(hass, entry, phase)
+        if phase is RoutePhase.RETIRED:
+            entry.runtime_data = TrafikinfoRuntimeData(entry_kind=entry_kind)
+            return True
+
         route_coordinator = TravelTimeRouteCoordinator(hass, entry)
+        if phase is RoutePhase.UNAVAILABLE:
+            # Keep the existing entities, registry IDs and disable settings.
+            entry.runtime_data = TrafikinfoRuntimeData(
+                entry_kind=entry_kind,
+                travel_time_route_coordinator=route_coordinator,
+            )
+            await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+            async_update_route_issue(hass, entry, phase)
+            return True
         refresh_target = route_coordinator
         refresh_label = "travel time route coordinator"
     elif entry_kind == ENTRY_KIND_ROAD_CONDITION:
@@ -273,11 +349,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: TrafikinfoConfigEntry) -
     entry.async_on_unload(entry.add_update_listener(_options_updated))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    if route_coordinator is not None:
+        # Entity IDs can now be included even on the first successful setup.
+        async_update_route_issue(hass, entry, get_route_phase())
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: TrafikinfoConfigEntry) -> bool:
     """Unload a config entry."""
+    if (
+        entry.runtime_data.entry_kind == ENTRY_KIND_TRAVEL_TIME_ROUTE
+        and entry.runtime_data.travel_time_route_coordinator is None
+    ):
+        return True
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
@@ -414,16 +498,7 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     if entry.version < 7:
         # v7: Introduce entry_kind for incident vs TravelTimeRoute entries.
-        if new_data.get(CONF_ENTRY_KIND) not in (
-            ENTRY_KIND_INCIDENT,
-            ENTRY_KIND_ROAD_CONDITION,
-            ENTRY_KIND_TRAFFIC_FLOW,
-            ENTRY_KIND_TRAVEL_TIME_ROUTE,
-        ):
-            if CONF_ROUTE_ID in new_data:
-                new_data[CONF_ENTRY_KIND] = ENTRY_KIND_TRAVEL_TIME_ROUTE
-            else:
-                new_data[CONF_ENTRY_KIND] = ENTRY_KIND_INCIDENT
+        new_data[CONF_ENTRY_KIND] = _get_entry_kind(entry)
 
     hass.config_entries.async_update_entry(
         entry, data=new_data, options=new_options, version=8

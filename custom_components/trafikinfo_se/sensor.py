@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
-import logging
 from dataclasses import dataclass
 from datetime import datetime
+import hashlib
+import logging
 from typing import Any
 from urllib.parse import quote
 
@@ -21,8 +21,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.util import dt as dt_util
-from homeassistant.util import slugify
+from homeassistant.util import dt as dt_util, slugify
 
 from .__init__ import TrafikinfoConfigEntry
 from .const import (
@@ -50,6 +49,7 @@ from .road_condition import (
     RoadConditionCoordinator,
     RoadConditionSnapshot,
 )
+from .route_retirement import RoutePhase, get_route_phase
 from .traffic_flow import (
     TRAFFIC_FLOW_BASELINE_ENABLED,
     TRAFFIC_FLOW_QUALITY_BAD,
@@ -846,10 +846,15 @@ class TrafikinfoTravelTimeRouteEntity(
 
     @property
     def available(self) -> bool:
-        return self.coordinator.last_update_success
+        return (
+            get_route_phase() is RoutePhase.WARNING
+            and self.coordinator.last_update_success
+        )
 
     @property
     def _snapshot(self) -> TravelTimeRouteSnapshot | None:
+        if get_route_phase() is not RoutePhase.WARNING:
+            return None
         return self.coordinator.data
 
 
@@ -1116,7 +1121,7 @@ class TrafikinfoMessageTypeSensor(
         msg = getattr(event, "message", None)
         head = getattr(event, "header", None)
         if isinstance(msg, str) and msg:
-            return hashlib.sha1(f"{head}|{msg}".encode("utf-8")).hexdigest()
+            return hashlib.sha1(f"{head}|{msg}".encode()).hexdigest()
         return None
 
     def _incident_signature(self, event: Any) -> str:

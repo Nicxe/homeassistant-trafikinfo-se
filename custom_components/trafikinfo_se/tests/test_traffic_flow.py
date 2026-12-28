@@ -5,8 +5,10 @@ from datetime import UTC, datetime
 
 import pytest
 
-from custom_components.trafikinfo_se import config_flow as config_flow_module
-from custom_components.trafikinfo_se import traffic_flow
+from custom_components.trafikinfo_se import (
+    config_flow as config_flow_module,
+    traffic_flow,
+)
 from custom_components.trafikinfo_se.config_flow import TrafikinfoSEConfigFlow
 from custom_components.trafikinfo_se.const import (
     CONF_API_KEY,

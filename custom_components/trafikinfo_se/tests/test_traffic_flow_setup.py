@@ -9,7 +9,6 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_NAME
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.trafikinfo_se.const import (
     CONF_API_KEY,
@@ -27,6 +26,7 @@ from custom_components.trafikinfo_se.const import (
     FILTER_MODE_COORDINATE,
     FILTER_MODE_COUNTY,
 )
+from custom_components.trafikinfo_se.tests.ha_compat import MockConfigEntry
 from custom_components.trafikinfo_se.tests.test_traffic_flow import TRAFFIC_FLOW_XML
 from custom_components.trafikinfo_se.traffic_flow import (
     group_traffic_flow_sites,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 import logging
@@ -13,7 +14,6 @@ from urllib.parse import quote
 import xml.etree.ElementTree as ET
 
 import aiohttp
-import async_timeout
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import aiohttp_client
@@ -945,7 +945,7 @@ class TrafikinfoCoordinator(DataUpdateCoordinator[TrafikinfoData]):
             if not url:
                 continue
             try:
-                async with async_timeout.timeout(15):
+                async with asyncio.timeout(15):
                     async with session.get(
                         url,
                         headers={"User-Agent": get_user_agent(self.hass)},
@@ -1053,7 +1053,7 @@ class TrafikinfoCoordinator(DataUpdateCoordinator[TrafikinfoData]):
         xml_request = _build_request_xml(self._api_key, limit=5000)
 
         try:
-            async with async_timeout.timeout(20):
+            async with asyncio.timeout(20):
                 async with session.post(
                     TRAFIKVERKET_DATACACHE_URL,
                     data=xml_request.encode("utf-8"),
