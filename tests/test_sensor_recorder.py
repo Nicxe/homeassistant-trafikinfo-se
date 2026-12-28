@@ -30,7 +30,7 @@ _LOGGER = logging.getLogger(__name__)
 
 class _FakeCoordinator(DataUpdateCoordinator[TrafikinfoData]):
     def __init__(self, hass, data: TrafikinfoData) -> None:
-        super().__init__(hass, _LOGGER, name="trafikinfo_test", update_method=None)
+        super().__init__(hass, _LOGGER, name="trafikinfo_test", config_entry=None)
         self.data = data
         self.available = True
         self._max_items = 25
@@ -107,9 +107,7 @@ class _FakeEntry:
 
 class _FakeRouteCoordinator(DataUpdateCoordinator[TravelTimeRouteSnapshot | None]):
     def __init__(self, hass, data: TravelTimeRouteSnapshot | None) -> None:
-        super().__init__(
-            hass, _LOGGER, name="trafikinfo_route_test", update_method=None
-        )
+        super().__init__(hass, _LOGGER, name="trafikinfo_route_test", config_entry=None)
         self.data = data
         self.available = True
         self.last_update_success = True
@@ -129,7 +127,7 @@ class _FakeRouteEntry(_FakeEntry):
 class _FakeTrafficFlowCoordinator(DataUpdateCoordinator[TrafficFlowSnapshot]):
     def __init__(self, hass, data: TrafficFlowSnapshot) -> None:
         super().__init__(
-            hass, _LOGGER, name="trafikinfo_traffic_flow_test", update_method=None
+            hass, _LOGGER, name="trafikinfo_traffic_flow_test", config_entry=None
         )
         self.data = data
         self.available = True
