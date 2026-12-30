@@ -292,6 +292,14 @@ You can add and edit four cards through the dashboard UI.
 | Trafikinfo SE – Väglag | `custom:trafikinfo-se-road-condition-card` | Road-condition status, section details, and optional map |
 | Trafikinfo SE – Trafikflöde | `custom:trafikinfo-se-traffic-flow-card` | Flow, speed, data quality, and optional lane details |
 
+### Actions on incident rows
+
+On **Händelser** and **Viktig trafikinformation**, check the tap, double-tap and hold actions and their targets in the card editor. Enable `perform-action` only after reviewing all three. Previously saved `perform-action` settings stay inactive until you do. Changing an action in the visual editor resets this approval.
+
+For YAML, set `actions_reviewed: true` on the card after reviewing all three gestures. Review them again after manual changes. If you omit the hold or double-tap setting, the card uses the tap action for that gesture. Set `action: none` for gestures you want to disable.
+
+Home Assistant handles service confirmation and user exemptions. Older `call-service` actions still work with `service_data`. Use only one of `data` and `service_data` per action and specify a target for services that require one. The card ignores an empty `target: {}` and blocks conflicting destinations in the service data and `target`.
+
 ### Road-condition normal status
 
 The road-condition card hides individual normal sections by default. When the sensor confirms normal conditions and reports no hazardous sections, the card shows a green **Normal road conditions** status with the number of checked sections.
