@@ -32,6 +32,11 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Test release notes and publication notifications
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node --test .github/scripts/*.test.cjs
+
       - name: Check card syntax
         run: node --check custom_components/trafikinfo_se/www/trafikinfo-se-alert-card.js
 
