@@ -5,9 +5,11 @@
 ![GitHub Downloads](https://img.shields.io/github/downloads/Nicxe/homeassistant-trafikinfo-se/total)
 ![Latest Release Downloads](https://img.shields.io/github/downloads/Nicxe/homeassistant-trafikinfo-se/latest/total)
 
-Trafikinfo SE brings current Swedish road traffic information from [Trafikverket](https://www.trafikverket.se/) into Home Assistant. You can monitor incidents, road conditions, traffic flow, and travel time on predefined routes.
+Trafikinfo SE brings current Swedish road traffic information from [Trafikverket](https://www.trafikverket.se/) into Home Assistant. You can monitor incidents, road conditions, and traffic flow.
 
-The repository contains both the Home Assistant integration and five bundled Lovelace cards. The integration installs and updates the card resource automatically.
+The integration installs and updates the shared resource for the bundled Lovelace cards automatically.
+
+**Already using travel-time routes?** [Trafikverket is ending travel-time updates](https://data.trafikverket.se/news/decommissioning-of-dataset-traveltimeroute-in-openapi). Review your automations before **1 February 2027** and remove saved route cards before **1 May 2027**. See [Removing travel-time routes](./MIGRATION.md#removing-travel-time-routes) for help with each route.
 
 ## Contents
 
@@ -34,8 +36,7 @@ The repository contains both the Home Assistant integration and five bundled Lov
 - Exact road-number matching with optional trailing wildcards
 - Section-level road-condition assessments
 - Current traffic flow, speed, and data quality from lane detectors
-- Travel time, delay, and traffic status for Trafikverket routes
-- Five visual dashboard cards with UI editors
+- Four dashboard cards available in the card picker, each with a UI editor
 - Home Assistant events and a notification blueprint for new or updated accidents and obstacles
 - UI configuration, reconfiguration, and API-key recovery
 
@@ -85,10 +86,10 @@ If you manage dashboard resources in the UI, the integration registers the JavaS
 3. Search for **Trafikinfo SE**
 4. Enter your Trafikverket API key
 5. Choose an entry type
-6. Select the area, measurement site, or route you want to monitor
+6. Select the area or measurement site you want to monitor
 7. Submit the configuration and reload the browser once
 
-You can add multiple entries. For example, you can monitor incidents around home, road conditions across a county, one traffic-flow site, and several travel-time routes at the same time.
+You can add multiple entries. For example, you can monitor incidents around home, road conditions across a county, and one traffic-flow site at the same time.
 
 ### Entry types
 
@@ -97,11 +98,10 @@ You can add multiple entries. For example, you can monitor incidents around home
 | **Trafikhändelser** | Current traffic incidents | Coordinate and radius, counties, or all Sweden | Up to 6 | 5 minutes |
 | **Väglag** | Assessed road conditions by road section | Coordinate and radius, counties, or all Sweden | 2 | 10 minutes |
 | **Trafikflöde** | Vehicle flow and speed at one measurement site and direction | Nearby sites or sites in one county | 3 | 1 minute |
-| **Restid på rutt** | Travel time on one predefined Trafikverket route | Route catalog area and route | 3 | 1 minute |
 
 ### Change an existing entry
 
-Use **Reconfigure** on the integration entry to change its area, road filter, measurement site, or route. Use **Options** to rename an entry or adjust options that do not replace its selected data source.
+Use **Reconfigure** on the integration entry to change its area, road filter, or measurement site. Use **Options** to rename an entry or adjust options that do not replace its selected data source.
 
 Polling intervals are controlled by the integration and cannot be configured by the user.
 
@@ -247,17 +247,11 @@ See [how the comparison works](docs/baseline-traffic.md).
 
 ## Travel-time routes
 
-A **Restid på rutt** entry monitors one predefined Trafikverket route. Route coverage is concentrated in Stockholm, with smaller coverage in Västra Götaland and Skåne.
+With the January 2027 update, you can no longer add a route or switch an existing **Restid på rutt** entry to another route. You can still rename the entry during January. Open **Settings > System > Repairs** for guidance on each affected entry.
 
-### Select a route
+From **1 February 2027** the integration stops requesting travel times. The three sensors below become `unavailable` and saved route cards show a notice without readings or a map. From **1 May 2027** the integration stops loading the sensors. The entry stays in your settings until you [remove it](./MIGRATION.md#removing-travel-time-routes). Both changes take effect at midnight in Sweden.
 
-1. Choose a route catalog area
-2. Select one of the returned routes
-3. Optionally give the entry a custom name
-
-Use **Reconfigure** to replace the selected route.
-
-### Route sensors
+### Route sensors through 31 January 2027
 
 | Sensor | State | Purpose |
 | --- | --- | --- |
@@ -283,7 +277,7 @@ Use **Reconfigure** to replace the selected route.
 
 ## Dashboard cards
 
-The bundled JavaScript module registers five cards. Each card can be added and edited through the dashboard UI.
+You can add and edit four cards through the dashboard UI.
 
 1. Open a dashboard
 2. Select **Edit dashboard**
@@ -297,7 +291,14 @@ The bundled JavaScript module registers five cards. Each card can be added and e
 | Trafikinfo SE – Viktig trafikinformation | `custom:trafikinfo-se-viktig-trafikinformation-card` | Focused view for important traffic information |
 | Trafikinfo SE – Väglag | `custom:trafikinfo-se-road-condition-card` | Road-condition status, section details, and optional map |
 | Trafikinfo SE – Trafikflöde | `custom:trafikinfo-se-traffic-flow-card` | Flow, speed, data quality, and optional lane details |
-| Trafikinfo SE – Restid på rutt | `custom:trafikinfo-se-route-card` | One or more routes with optional shared map |
+
+### Actions on incident rows
+
+On **Händelser** and **Viktig trafikinformation**, check the tap, double-tap and hold actions and their targets in the card editor. Enable `perform-action` only after reviewing all three. Previously saved `perform-action` settings stay inactive until you do. Changing an action in the visual editor resets this approval.
+
+For YAML, set `actions_reviewed: true` on the card after reviewing all three gestures. Review them again after manual changes. If you omit the hold or double-tap setting, the card uses the tap action for that gesture. Set `action: none` for gestures you want to disable.
+
+Home Assistant handles service confirmation and user exemptions. Older `call-service` actions still work with `service_data`. Use only one of `data` and `service_data` per action and specify a target for services that require one. The card ignores an empty `target: {}` and blocks conflicting destinations in the service data and `target`.
 
 ### Road-condition normal status
 
@@ -315,7 +316,9 @@ Enable **Show lane details** to display individual detector flow, speed, and qua
 
 ### Route card
 
-The route card accepts one or more Travel time sensors. It can show current travel time, delay, status, update time, and all selected route geometries on one map.
+The January update hides the route card from the picker. You can still edit or delete saved cards. Follow the [removal guide for single and multiple routes](./MIGRATION.md#removing-travel-time-routes) before 1 May 2027. A card left on a dashboard may appear as unknown once an update removes the card type.
+
+### Manual card configuration
 
 <details>
   <summary>Manual YAML examples</summary>
@@ -349,19 +352,11 @@ show_updated: true
 severity_background: true
 ```
 
-```yaml
-# Travel-time routes
-type: custom:trafikinfo-se-route-card
-entities:
-  - sensor.replace_with_route_travel_time
-show_map: true
-```
-
 </details>
 
 ### Map configuration
 
-The incident, road-condition, and route cards use OpenStreetMap by default. Each card editor provides the same advanced tile settings:
+The incident and road-condition cards use OpenStreetMap by default. Each card editor provides the same advanced tile settings:
 
 | Option | Description |
 | --- | --- |
@@ -415,7 +410,7 @@ The visual incident cards can call these actions for you. Manual calls use the `
 | A road-condition count is available but no sections are listed | Set **Max items in attributes** to a positive value; the green normal summary still works from the counts |
 | Road `84` does not include `848` | This is intentional exact matching; use `84*` when you want a prefix |
 | No traffic-flow sites are found | Increase the radius or select a different county |
-| No travel-time routes are found | Select another route catalog area; Trafikverket route coverage varies by region |
+| Route sensors are unavailable or the route card is unknown | Travel-time updates end on 1 February 2027. [Remove the affected cards and entries](./MIGRATION.md#removing-travel-time-routes) |
 
 ### Manual dashboard resource fallback
 
@@ -433,7 +428,7 @@ Normally the integration manages the resource automatically. If the card module 
 | Traffic incidents | `Road.TrafficInfo/Situation` | 5 minutes |
 | Road conditions | `Road.TrafficInfo/RoadCondition` | 10 minutes |
 | Traffic flow | `Road.TrafficInfo/TrafficFlow` | 1 minute |
-| Travel-time routes | `Road.TrafficInfo/TravelTimeRoute` | 1 minute |
+| Existing travel-time routes | `Road.TrafficInfo/TravelTimeRoute` | 1 minute through 31 January 2027 |
 
 An empty successful response becomes `no_data` where the entity supports that state. Temporary network, timeout, and Trafikverket API failures make the affected entities unavailable until the next successful update. A rejected API key starts Home Assistant's reauthentication flow.
 
@@ -444,11 +439,11 @@ Trafikverket documents the source models in its data portal:
 - [Situation](https://data.trafikverket.se/documentation/datacache/data-model?namespace=Road.TrafficInfo&collection=Situation)
 - [RoadCondition](https://data.trafikverket.se/documentation/datacache/data-model?namespace=Road.TrafficInfo&collection=RoadCondition)
 - [TrafficFlow](https://data.trafikverket.se/documentation/datacache/data-model?namespace=Road.TrafficInfo&collection=TrafficFlow)
-- [TravelTimeRoute](https://data.trafikverket.se/documentation/datacache/data-model?namespace=Road.TrafficInfo&collection=TravelTimeRoute)
+- [TravelTimeRoute retirement notice](https://data.trafikverket.se/news/decommissioning-of-dataset-traveltimeroute-in-openapi)
 
 ## Migration and releases
 
-If you previously installed the standalone `Nicxe/homeassistant-trafikinfo-se-card` repository, follow [MIGRATION.md](./MIGRATION.md). Existing Lovelace card configurations can remain unchanged.
+If you previously installed the standalone `Nicxe/homeassistant-trafikinfo-se-card` repository, follow [MIGRATION.md](./MIGRATION.md). Only travel-time cards need to be removed.
 
 Each GitHub release publishes `trafikinfo_se.zip`. The integration and bundled cards use one shared version.
 

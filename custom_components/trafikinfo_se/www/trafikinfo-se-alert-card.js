@@ -84,6 +84,17 @@ const normalizeMapTileConfig = (config) => {
   return config;
 };
 
+function isEmptyObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) && !Object.keys(value).length;
+}
+
+// The action editor may add an empty target even for services with no target.
+function withoutEmptyTarget(action) {
+  if (!isEmptyObject(action?.target)) return action;
+  const { target, ...rest } = action;
+  return rest;
+}
+
 class TrafikinfoSeAlertCard extends LitElement {
   static properties = {
     hass: {},
@@ -91,6 +102,7 @@ class TrafikinfoSeAlertCard extends LitElement {
     _expanded: {},
     _pendingDismiss: {},
     _dismissingKeys: {},
+    _actionError: { state: true },
   };
 
   static styles = css`
@@ -404,17 +416,15 @@ class TrafikinfoSeAlertCard extends LitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
-    // Rensa timers för att undvika minnesläckor
-    clearTimeout(this._holdTimer);
-    clearTimeout(this._tapTimer);
-    if (this._mapInitFrame) {
-      cancelAnimationFrame(this._mapInitFrame);
-      this._mapInitFrame = 0;
-    }
+    this._cancelActions();
     this._clearMaps();
   }
 
   _clearMaps() {
+    if (this._mapInitFrame) {
+      cancelAnimationFrame(this._mapInitFrame);
+      this._mapInitFrame = 0;
+    }
     for (const [, entry] of this._maps.entries()) {
       try {
         entry?.map?.remove?.();
@@ -435,6 +445,8 @@ class TrafikinfoSeAlertCard extends LitElement {
         || this.config.map_tile_max_zoom !== normalized.map_tile_max_zoom
       );
     if (tileConfigChanged) this._clearMaps();
+    this._cancelActions();
+    this._actionError = null;
     this.config = normalized;
     this._expanded = {};
   }
@@ -655,6 +667,7 @@ class TrafikinfoSeAlertCard extends LitElement {
 
     return html`
       <ha-card .header=${header}>
+        ${this._actionError ? html`<div class="empty" role="alert">${t(this._actionError)}</div>` : ''}
         ${events.length === 0
           ? html`<div class="empty">${emptyText}</div>`
           : html`<div class="alerts">${this._renderGrouped(events)}</div>`}
@@ -880,9 +893,12 @@ class TrafikinfoSeAlertCard extends LitElement {
         role="button"
         tabindex="0"
         aria-label="${headline}"
-        @pointerdown=${(e) => this._onPointerDown(e)}
+        @pointerdown=${(e) => this._onPointerDown(e, item)}
+        @pointercancel=${() => this._cancelActions()}
+        @pointerleave=${() => this._cancelPress()}
+        @pointermove=${(e) => { if (this._moved(e)) this._cancelPress(); }}
         @pointerup=${(e) => this._onPointerUp(e, item)}
-        @keydown=${(e) => this._onKeydown(e, item)}
+        @keydown=${(e) => this._onKeydown(e)}
       >
         ${showIcon ? html`<div class="icon-col ${isCompact ? 'compact' : ''}">${this._iconTemplate(item)}</div>` : html``}
         <div class="content ${isCompact ? 'compact' : ''}">
@@ -1161,43 +1177,138 @@ class TrafikinfoSeAlertCard extends LitElement {
     }
   }
 
-  _onPointerDown(e) {
-    if (e.button !== 0) return; // left click only
+  _cancelPress() {
     clearTimeout(this._holdTimer);
-    this._holdFired = false;
-    this._holdTimer = setTimeout(() => {
-      this._holdFired = true;
-    }, 500);
+    this._press = null;
+  }
+
+  _cancelActions() {
+    this._cancelPress();
+    clearTimeout(this._tapTimer);
+    this._pendingTap = null;
+  }
+
+  _moved(e) {
+    return this._press && Math.hypot(e.clientX - this._press.x, e.clientY - this._press.y) > 10;
+  }
+
+  _onPointerDown(e, item) {
+    const double = this._pendingTap === item;
+    this._cancelActions();
+    if (e.button !== 0 || e.isPrimary === false || e.target?.closest?.('a')) return;
+    const press = { id: e.pointerId, item, x: e.clientX, y: e.clientY, double, held: false };
+    this._press = press;
+    this._holdTimer = setTimeout(() => { press.held = true; }, 500);
   }
 
   _onPointerUp(e, item) {
-    if (e.button !== 0) return;
-    clearTimeout(this._holdTimer);
-    if (this._holdFired) {
-      this._runAction(this.config?.hold_action || this.config?.tap_action || { action: 'more-info' }, item);
+    const press = this._press;
+    const moved = this._moved(e);
+    this._cancelPress();
+    if (!press || moved || e.button !== 0 || e.pointerId !== press.id || press.item !== item) return;
+    if (press.held || press.double) {
+      this._gesture(press.held ? 'hold' : 'double_tap');
       return;
     }
-    const now = Date.now();
-    if (this._lastTap && now - this._lastTap < 250) {
-      this._lastTap = 0;
-      this._runAction(this.config?.double_tap_action || this.config?.tap_action || { action: 'more-info' }, item);
-    } else {
-      this._lastTap = now;
-      clearTimeout(this._tapTimer);
-      this._tapTimer = setTimeout(() => {
-        if (this._lastTap && Date.now() - this._lastTap >= 250) {
-          this._lastTap = 0;
-          this._runAction(this.config?.tap_action || { action: 'more-info' }, item);
-        }
-      }, 260);
-    }
+    this._pendingTap = item;
+    this._tapTimer = setTimeout(() => {
+      this._pendingTap = null;
+      this._gesture('tap');
+    }, 250);
   }
 
-  _onKeydown(e, item) {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      this._runAction(this.config?.tap_action || { action: 'more-info' }, item);
+  _onKeydown(e) {
+    if (e.key === 'Escape') this._cancelActions();
+    if (e.currentTarget !== e.target || (e.key !== 'Enter' && e.key !== ' ')) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    this._cancelActions();
+    this._gesture('tap');
+  }
+
+  _gesture(gesture) {
+    const action = this.config[gesture + '_action'] ?? this.config.tap_action ?? {};
+    // Older editors saved {} for an unconfigured gesture, which opened more-info.
+    this._runAction(isEmptyObject(action) ? { action: 'more-info' } : action, gesture);
+  }
+
+  _validServiceAction(action) {
+    const modern = action.action === 'perform-action';
+    const name = modern ? action.perform_action : action.service;
+    if (typeof name !== 'string' || !/^[a-z0-9_]+\.[a-z0-9_]+$/.test(name)
+      || (modern ? action.service : action.perform_action) !== undefined
+      || (action.data !== undefined && action.service_data !== undefined)) return false;
+    const [domain, service] = name.split('.');
+    const definition = this.hass.services?.[domain]?.[service];
+    if (!definition) return false;
+    const record = value => value && typeof value === 'object' && !Array.isArray(value);
+    const data = action.data !== undefined ? action.data : action.service_data;
+    if (data !== undefined && !record(data)) return false;
+    const targetKeys = ['entity_id', 'device_id', 'area_id', 'floor_id', 'label_id'];
+    const validIds = ids => {
+      const list = Array.isArray(ids) ? ids : [ids];
+      return list.length && list.every(id => typeof id === 'string' && id.trim());
+    };
+    const target = action.target;
+    if (target !== undefined && (!record(target) || !Object.keys(target).length
+      || !Object.entries(target).every(([key, ids]) => targetKeys.includes(key) && validIds(ids)))) return false;
+    if (definition.target || target) {
+      const embedded = targetKeys.filter(key => data && Object.hasOwn(data, key));
+      if (!target && !embedded.length) return false;
+      if (!embedded.every(key => validIds(data[key]))) return false;
+      // HA merges target into service data. Do not silently replace or extend a saved destination.
+      if (target && embedded.length && (embedded.length !== Object.keys(target).length
+        || embedded.some(key => JSON.stringify(data[key]) !== JSON.stringify(target[key])))) return false;
     }
+    return Object.entries(definition.fields || {}).every(([key, field]) =>
+      !field.required || data?.[key] != null || target?.[key] != null);
+  }
+
+  _runAction(action, gesture = 'tap') {
+    this._actionError = null;
+    const invalid = () => { this._actionError = 'invalid_action'; };
+    if (!action || typeof action !== 'object') return invalid();
+    const confirmation = action.confirmation;
+    if (confirmation !== undefined && typeof confirmation !== 'boolean'
+      && (!confirmation || typeof confirmation !== 'object' || Array.isArray(confirmation)
+        || (confirmation.exemptions !== undefined && (!Array.isArray(confirmation.exemptions)
+          || !confirmation.exemptions.every(item => typeof item?.user === 'string' && item.user))))) return invalid();
+    switch (action.action) {
+      case 'none': return;
+      case 'more-info': break;
+      case 'navigate':
+      case 'url': {
+        const navigate = action.action === 'navigate';
+        const path = navigate ? action.navigation_path : action.url_path;
+        if (typeof path !== 'string' || !path.trim()) return invalid();
+        let url;
+        try { url = new URL(path, window.location.href); } catch { return invalid(); }
+        if (url.username || url.password || !['https:', 'http:'].includes(url.protocol)) return invalid();
+        if (navigate) {
+          if (url.origin !== window.location.origin) return invalid();
+          break;
+        }
+        if (confirmation && !confirmation.exemptions?.some(item => item.user === this.hass.user?.id)
+          && !window.confirm([confirmation.title, confirmation.text, url.href].filter(Boolean).join('\n'))) return;
+        window.open(url.href, '_blank', 'noopener,noreferrer');
+        return;
+      }
+      case 'perform-action':
+      case 'call-service':
+        if (action.action === 'perform-action' && this.config.actions_reviewed !== true) {
+          this._actionError = 'review_action';
+          return;
+        }
+        action = withoutEmptyTarget(action);
+        if (!this._validServiceAction(action)) return invalid();
+        break;
+      default: return invalid();
+    }
+    // Let HA handle confirmation, user exemptions, data and targets in a single action.
+    const config = { entity: this.config.entity, [gesture + '_action']: action };
+    this.dispatchEvent(new CustomEvent('hass-action', {
+      bubbles: true, composed: true, detail: { config, action: gesture },
+    }));
   }
 
   _alertKey(item, idx) {
@@ -1698,7 +1809,7 @@ class TrafikinfoSeAlertCard extends LitElement {
   }
 
   shouldUpdate(changed) {
-    if (changed.has('config')) return true;
+    if (changed.has('config') || changed.has('_actionError')) return true;
     if (changed.has('hass')) {
       const stateObj = this._stateObj();
       const events = stateObj?.attributes?.events || [];
@@ -1770,6 +1881,8 @@ class TrafikinfoSeAlertCard extends LitElement {
         link: 'Link',
         open_link: 'Open',
         show_details: 'Show details',
+        invalid_action: 'Invalid or incomplete action. Check the card settings.',
+        review_action: 'Review the actions and targets in the card editor before enabling them.',
         hide_details: 'Hide details',
         unknown: 'Unknown',
         until_further_notice: 'Until further notice',
@@ -1784,6 +1897,10 @@ class TrafikinfoSeAlertCard extends LitElement {
         dismissed_count_one: '1 dismissed',
         restore_all: 'Restore all',
         route_no_data: 'No travel time data',
+        route_ended: 'Travel times have ended.',
+        route_remove_before_may: 'Remove this card before 1 May 2027.',
+        route_remove: 'Remove this card from your dashboard.',
+        route_repairs: 'For help with remaining routes, go to Settings → System → Repairs.',
         status_freeflow: 'Free flow',
         status_heavy: 'Heavy traffic',
         status_congested: 'Congested',
@@ -1818,6 +1935,8 @@ class TrafikinfoSeAlertCard extends LitElement {
         link: 'Länk',
         open_link: 'Öppna',
         show_details: 'Visa detaljer',
+        invalid_action: 'Ogiltig eller ofullständig åtgärd. Kontrollera kortets inställningar.',
+        review_action: 'Granska och godkänn åtgärder och mål i kortets redigerare innan de kan köras.',
         hide_details: 'Dölj detaljer',
         unknown: 'Okänt',
         until_further_notice: 'Tills vidare',
@@ -1832,6 +1951,10 @@ class TrafikinfoSeAlertCard extends LitElement {
         dismissed_count_one: '1 dold',
         restore_all: 'Återställ alla',
         route_no_data: 'Ingen restidsdata',
+        route_ended: 'Restiderna har upphört.',
+        route_remove_before_may: 'Ta bort kortet före den 1 maj 2027.',
+        route_remove: 'Ta bort kortet från instrumentpanelen.',
+        route_repairs: 'Se Reparationer under Inställningar → System för hjälp med kvarvarande rutter.',
         status_freeflow: 'Normalt flöde',
         status_heavy: 'Tät trafik',
         status_congested: 'Köer',
@@ -2052,6 +2175,15 @@ class TrafikinfoSeViktigTrafikinformationCard extends TrafikinfoSeAlertCard {
   }
 }
 
+// Midnight in Europe/Stockholm, independently of the browser's time zone.
+const ROUTE_DATA_END = Date.parse('2027-02-01T00:00:00+01:00');
+const ROUTE_TRANSITION_END = Date.parse('2027-05-01T00:00:00+02:00');
+
+function routeRemovalNotice(now = Date.now()) {
+  if (now < ROUTE_DATA_END) return null;
+  return now < ROUTE_TRANSITION_END ? 'route_remove_before_may' : 'route_remove';
+}
+
 class TrafikinfoSeRouteCard extends TrafikinfoSeAlertCard {
   static styles = [
     TrafikinfoSeAlertCard.styles,
@@ -2144,7 +2276,55 @@ class TrafikinfoSeRouteCard extends TrafikinfoSeAlertCard {
     `,
   ];
 
+  connectedCallback() {
+    super.connectedCallback();
+    document.addEventListener('visibilitychange', this._checkRouteDeadline);
+    window.addEventListener('pageshow', this._checkRouteDeadline);
+    window.addEventListener('online', this._checkRouteDeadline);
+    this._checkRouteDeadline();
+  }
+
+  disconnectedCallback() {
+    document.removeEventListener('visibilitychange', this._checkRouteDeadline);
+    window.removeEventListener('pageshow', this._checkRouteDeadline);
+    window.removeEventListener('online', this._checkRouteDeadline);
+    clearTimeout(this._routeTimer);
+    this._lastRouteNotice = undefined;
+    super.disconnectedCallback();
+  }
+
+  _checkRouteDeadline = () => {
+    clearTimeout(this._routeTimer);
+    const now = Date.now();
+    const notice = routeRemovalNotice(now);
+    if (notice !== this._lastRouteNotice) {
+      this._lastRouteNotice = notice;
+      this._lastRouteKey = undefined;
+      if (notice) this._clearMaps();
+      this.requestUpdate();
+    }
+
+    // Both deadlines can be more than a browser timer's maximum delay away.
+    const next = now < ROUTE_DATA_END ? ROUTE_DATA_END : ROUTE_TRANSITION_END;
+    if (now < next) {
+      this._routeTimer = setTimeout(this._checkRouteDeadline, Math.min(next - now, 86_400_000));
+    }
+  };
+
+  _clearMaps() {
+    if (this._routeResizeFrame) {
+      cancelAnimationFrame(this._routeResizeFrame);
+      this._routeResizeFrame = 0;
+    }
+    super._clearMaps();
+  }
+
   setConfig(config) {
+    if (routeRemovalNotice()) {
+      // Old entity and map settings must never prevent removal guidance.
+      this.config = config || {};
+      return;
+    }
     const hasSingle = Boolean(config?.entity);
     const hasMultiple = Array.isArray(config?.entities) && config.entities.length > 0;
     if (!hasSingle && !hasMultiple) throw new Error('You must specify one or more entities.');
@@ -2192,6 +2372,7 @@ class TrafikinfoSeRouteCard extends TrafikinfoSeAlertCard {
   }
 
   getCardSize() {
+    if (routeRemovalNotice()) return 2;
     const count = Math.max(this._routeItems().length, 1);
     const base = (this._showHeader() ? 1 : 0) + count;
     const showMap = this.config?.view_mode === 'detail'
@@ -2203,7 +2384,8 @@ class TrafikinfoSeRouteCard extends TrafikinfoSeAlertCard {
   shouldUpdate(changed) {
     if (changed.has('config')) return true;
     if (changed.has('hass')) {
-      const key = JSON.stringify(
+      const notice = routeRemovalNotice();
+      const key = notice ? this._t(notice) : JSON.stringify(
         this._routeItems().map((item) => [
           item.entityId,
           item.routeId,
@@ -2228,12 +2410,27 @@ class TrafikinfoSeRouteCard extends TrafikinfoSeAlertCard {
   }
 
   updated() {
-    this._scheduleMapInit(() => this._maybeInitRouteMap());
+    if (routeRemovalNotice()) {
+      this._clearMaps();
+      return;
+    }
+    if (this.isConnected) this._scheduleMapInit(() => this._maybeInitRouteMap());
   }
 
   render() {
     if (!this.hass || !this.config) return html``;
     const t = this._t.bind(this);
+    const notice = routeRemovalNotice();
+    if (notice) {
+      return html`
+        <ha-card>
+          <div class="alert" role="status">
+            <ha-icon icon="mdi:information-outline"></ha-icon>
+            <div><strong>${t('route_ended')}</strong> ${t(notice)} ${t('route_repairs')}</div>
+          </div>
+        </ha-card>
+      `;
+    }
     const routes = this._routeItems();
     const firstRoute = routes[0];
     const header = this._showHeader()
@@ -2505,7 +2702,7 @@ class TrafikinfoSeRouteCard extends TrafikinfoSeAlertCard {
   }
 
   _maybeInitRouteMap() {
-    if (!this.renderRoot) return;
+    if (routeRemovalNotice() || !this.isConnected || !this.renderRoot) return;
 
     const detailMode = this.config?.view_mode === 'detail';
     const routes = this._routeItems().filter((route) => !!route.geometry);
@@ -2519,6 +2716,7 @@ class TrafikinfoSeRouteCard extends TrafikinfoSeAlertCard {
       if (el) {
         activeKeys.add(key);
         this._ensureLeafletAndRenderRouteCollection(key, el, routes).catch(() => {
+          if (routeRemovalNotice() || !el.isConnected) return;
           const statusEl = this.renderRoot?.querySelector?.(`#trafikinfo-route-map-status-${this._sanitizeDomId(key)}`);
           if (statusEl) {
             statusEl.textContent = this._t('map_failed');
@@ -2536,13 +2734,14 @@ class TrafikinfoSeRouteCard extends TrafikinfoSeAlertCard {
   }
 
   async _ensureLeafletAndRenderRouteCollection(key, containerEl, routes) {
+    if (routeRemovalNotice() || !containerEl.isConnected) return;
     this._ensureLeafletCssInShadowRoot();
     const statusId = `trafikinfo-route-map-status-${this._sanitizeDomId(key)}`;
     if (!(window.L && window.L.map)) {
       this._setMapStatusKey(statusId, 'map_loading_leaflet');
     }
     const L = await this._ensureLeaflet();
-    if (!L) return;
+    if (!L || routeRemovalNotice() || !containerEl.isConnected || containerEl.dataset.mapKey !== key) return;
 
     const routeSegments = routes
       .map((route) => ({
@@ -2609,7 +2808,10 @@ class TrafikinfoSeRouteCard extends TrafikinfoSeAlertCard {
         }
       } catch (e) {}
       entry.zoomKey = zoomKey;
-      requestAnimationFrame(() => {
+      if (this._routeResizeFrame) cancelAnimationFrame(this._routeResizeFrame);
+      this._routeResizeFrame = requestAnimationFrame(() => {
+        this._routeResizeFrame = 0;
+        if (routeRemovalNotice() || !containerEl.isConnected) return;
         try { entry.map.invalidateSize(); } catch (e) {}
       });
     }
@@ -3959,6 +4161,7 @@ class TrafikinfoSeAlertCardEditor extends LitElement {
           { value: 'day_month_time_year', label: '14 January 2026 13:00' },
         ];
     const dateFormatLabel = lang.startsWith('sv') ? 'Datumformat' : 'Date format';
+    const actionSelector = { ui_action: { actions: ['none', 'more-info', 'navigate', 'url', 'perform-action'] } };
     const dateFormatField = {
       name: 'date_format',
       label: dateFormatLabel,
@@ -4001,9 +4204,12 @@ class TrafikinfoSeAlertCardEditor extends LitElement {
       },
       { name: 'show_dismissed_count', label: 'Show dismissed count', selector: { boolean: {} } },
       // actions
-      { name: 'tap_action', label: 'Tap action', selector: { ui_action: {} } },
-      { name: 'double_tap_action', label: 'Double tap action', selector: { ui_action: {} } },
-      { name: 'hold_action', label: 'Hold action', selector: { ui_action: {} } },
+      { name: 'tap_action', label: 'Tap action', selector: actionSelector },
+      { name: 'double_tap_action', label: 'Double tap action', selector: actionSelector },
+      { name: 'hold_action', label: 'Hold action', selector: actionSelector },
+      { name: 'actions_reviewed', label: lang.startsWith('sv')
+        ? 'Jag har granskat åtgärder och mål. Aktivera perform-action för det här kortet.'
+        : 'I reviewed the actions and targets. Enable perform-action for this card.', selector: { boolean: {} } },
     ];
     if (preset === 'important') {
       schema.splice(6, 0, { name: 'use_details', label: 'Use details (collapse/expand)', selector: { boolean: {} } }, dateFormatField);
@@ -4084,6 +4290,7 @@ class TrafikinfoSeAlertCardEditor extends LitElement {
       tap_action: this._config.tap_action || {},
       double_tap_action: this._config.double_tap_action || {},
       hold_action: this._config.hold_action || {},
+      actions_reviewed: this._config.actions_reviewed === true,
     };
 
     // Keep "important" preset editor minimal (message + period). Accident preset keeps the full set.
@@ -4104,8 +4311,9 @@ class TrafikinfoSeAlertCardEditor extends LitElement {
     }
     const filledOrder = [...currentOrder, ...allowedWithSpecial.filter((k) => !currentOrder.includes(k))];
 
-    const schemaTop = schema.filter((s) => !['tap_action','double_tap_action','hold_action'].includes(s.name));
-    const schemaActions = schema.filter((s) => ['tap_action','double_tap_action','hold_action'].includes(s.name));
+    const actionFields = ['tap_action', 'double_tap_action', 'hold_action', 'actions_reviewed'];
+    const schemaTop = schema.filter((s) => !actionFields.includes(s.name));
+    const schemaActions = schema.filter((s) => actionFields.includes(s.name));
 
     const zoomHint = lang.startsWith('sv')
       ? {
@@ -4187,6 +4395,16 @@ class TrafikinfoSeAlertCardEditor extends LitElement {
     if (!this._config || !this.hass) return;
     const value = ev.detail?.value || {};
     const next = { ...this._config, ...value };
+    for (const key of ['tap_action', 'double_tap_action', 'hold_action']) {
+      // An empty selector is a placeholder. The explicit "none" action disables a gesture.
+      if (isEmptyObject(next[key])) {
+        if (this._config[key]) next[key] = this._config[key];
+        else delete next[key];
+      }
+      if (JSON.stringify(withoutEmptyTarget(this._config[key])) !== JSON.stringify(withoutEmptyTarget(next[key]))) {
+        next.actions_reviewed = false;
+      }
+    }
     // Keep `filter_roads` as a raw string while editing. The card normalizes it in `_normalizeConfig`.
     this._config = next;
     this.dispatchEvent(new CustomEvent('config-changed', { detail: { config: next } }));
@@ -4625,13 +4843,6 @@ window.customCards.push({
 });
 
 window.customCards.push({
-  type: 'trafikinfo-se-route-card',
-  name: 'Trafikinfo SE – Restid på rutt',
-  description: 'Använd med en eller flera TravelTimeRoute-sensorer för att visa restid, avvikelse, trafikstatus och en gemensam karta för valda Trafikverket-rutter.',
-  preview: true,
-});
-
-window.customCards.push({
   type: 'trafikinfo-se-road-condition-card',
   name: 'Trafikinfo SE – Väglag',
   description: 'Visar Trafikverkets aktuella väglag per vägsträcka, med allvarlighetsgrad, varningar, åtgärder och valfri karta.',
@@ -4644,28 +4855,3 @@ window.customCards.push({
   description: 'Visar aktuellt trafikflöde, flödesviktad medelhastighet, datakvalitet och valfria körfältsdetaljer för en TrafficFlow-mätplats.',
   preview: true,
 });
-
-// Actions support (same behavior as SMHI/Krisinformation cards)
-TrafikinfoSeAlertCard.prototype._runAction = function (action, item) {
-  const a = action?.action || 'more-info';
-  if (a === 'none') return;
-  if (a === 'more-info') {
-    const ev = new CustomEvent('hass-more-info', { bubbles: true, composed: true, detail: { entityId: this.config.entity } });
-    this.dispatchEvent(ev);
-    return;
-  }
-  if (a === 'navigate' && action.navigation_path) {
-    history.pushState(null, '', action.navigation_path);
-    const ev = new Event('location-changed', { bubbles: true, composed: true });
-    this.dispatchEvent(ev);
-    return;
-  }
-  if (a === 'url' && action.url_path) {
-    window.open(action.url_path, '_blank');
-    return;
-  }
-  if (a === 'call-service' && action.service) {
-    const [domain, service] = action.service.split('.');
-    this.hass.callService(domain, service, action.service_data || {});
-  }
-};

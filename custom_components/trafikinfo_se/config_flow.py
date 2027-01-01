@@ -12,7 +12,7 @@ import aiohttp
 from homeassistant import config_entries
 from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import aiohttp_client, entity_registry as er
+from homeassistant.helpers import aiohttp_client
 from homeassistant.helpers.selector import selector
 import voluptuous as vol
 
@@ -29,9 +29,6 @@ from .const import (
     CONF_MESSAGE_TYPES,
     CONF_RADIUS_KM,
     CONF_ROAD_FILTER_SAFETY_BYPASS,
-    CONF_ROUTE_CATALOG_COUNTY,
-    CONF_ROUTE_COUNTY_NO,
-    CONF_ROUTE_ID,
     CONF_ROUTE_NAME,
     CONF_SORT_LOCATION,
     CONF_SORT_MODE,
@@ -65,11 +62,18 @@ from .const import (
     get_user_agent,
 )
 from .coordinator import TrafikinfoAPIError, TrafikinfoAuthenticationError
+from .route_retirement import RoutePhase, get_route_phase, is_route_data, is_route_entry
 from .traffic_flow import TrafficFlowSite, async_fetch_traffic_flow_sites
-from .travel_time_route import TravelTimeRouteCatalogEntry, async_fetch_route_catalog
 
 _LOGGER = logging.getLogger(__name__)
 _TRAFIKVERKET_MAP_URL = "https://vtf.trafikverket.se/SeTrafikinformation"
+
+
+def _route_abort_reason() -> str:
+    """Give the appropriate guidance when an old route flow is submitted."""
+    if get_route_phase() is RoutePhase.WARNING:
+        return "route_setup_closed"
+    return "route_updates_ended"
 
 
 class CannotConnect(Exception):
@@ -168,8 +172,6 @@ class TrafikinfoSEConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._api_key: str | None = None
         self._entry_kind: str = ENTRY_KIND_INCIDENT
         self._filter_mode: str = DEFAULT_FILTER_MODE
-        self._route_catalog_county: str = COUNTY_ALL
-        self._route_catalog: list[TravelTimeRouteCatalogEntry] = []
         self._traffic_flow_sites: list[TrafficFlowSite] = []
         self._traffic_flow_selection: dict[str, Any] = {}
         self._traffic_flow_search_mode: str = FILTER_MODE_COORDINATE
@@ -193,31 +195,7 @@ class TrafikinfoSEConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             {"label": "Trafikhändelser", "value": ENTRY_KIND_INCIDENT},
             {"label": "Väglag", "value": ENTRY_KIND_ROAD_CONDITION},
             {"label": "Trafikflöde", "value": ENTRY_KIND_TRAFFIC_FLOW},
-            {
-                "label": "Restid på Trafikverkets rutter",
-                "value": ENTRY_KIND_TRAVEL_TIME_ROUTE,
-            },
         ]
-
-    def _route_catalog_county_options(self) -> list[dict[str, str]]:
-        """Return county selector options for TravelTimeRoute discovery."""
-        return [{"label": "Hela katalogen", "value": COUNTY_ALL}] + [
-            {"label": name, "value": code} for code, name in COUNTIES.items()
-        ]
-
-    def _route_option_label(self, route: TravelTimeRouteCatalogEntry) -> str:
-        """Return a user-facing label for one route option."""
-        if route.county_no is None:
-            return route.name
-        county_label = COUNTIES.get(str(route.county_no), f"Län {route.county_no}")
-        return f"{route.name} ({county_label})"
-
-    def _route_by_id(self, route_id: str) -> TravelTimeRouteCatalogEntry | None:
-        """Look up a route in the currently loaded catalog."""
-        for route in self._route_catalog:
-            if route.route_id == route_id:
-                return route
-        return None
 
     def _traffic_flow_site_by_key(self, site_key: str) -> TrafficFlowSite | None:
         """Look up a discovered traffic-flow site."""
@@ -255,40 +233,24 @@ class TrafikinfoSEConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Return counties supported by TrafficFlow discovery."""
         return [{"label": name, "value": code} for code, name in COUNTIES.items()]
 
-    def _route_title_for_reconfigure(
-        self,
-        entry: config_entries.ConfigEntry,
-        route: TravelTimeRouteCatalogEntry,
-        raw_name: str,
-    ) -> str:
-        """Choose the updated title when reconfiguring a route entry."""
-        if not raw_name:
-            return route.name
+    async def async_step_travel_time_route_scope(
+        self, user_input: dict[str, Any] | None = None
+    ):
+        """Stop old route forms before discovery or changes to the entity registry."""
+        return self.async_abort(reason=_route_abort_reason())
 
-        current_title = str(entry.title or "").strip()
-        previous_route_name = str(entry.data.get(CONF_ROUTE_NAME, "")).strip()
-        if (
-            current_title
-            and raw_name == current_title
-            and current_title == previous_route_name
-        ):
-            return route.name
-        return raw_name
-
-    def _remove_route_registry_entities(
-        self, entry: config_entries.ConfigEntry, route_id: str
-    ) -> None:
-        """Remove old route entities when the selected route changes."""
-        prefix = f"{entry.entry_id}_travel_time_route_{route_id}_"
-        ent_reg = er.async_get(self.hass)
-        for registry_entry in er.async_entries_for_config_entry(
-            ent_reg, entry.entry_id
-        ):
-            if registry_entry.unique_id.startswith(prefix):
-                ent_reg.async_remove(registry_entry.entity_id)
+    # Older flows can still submit a selection or a change directly.
+    async_step_travel_time_route = async_step_travel_time_route_scope
+    async_step_reconfigure_travel_time_route_scope = async_step_travel_time_route_scope
+    async_step_reconfigure_travel_time_route = async_step_travel_time_route_scope
 
     async def async_step_reload_notice(self, user_input: dict[str, Any] | None = None):
         """Final confirmation step before creating entry."""
+        if self._pending_entry_data is not None and is_route_data(
+            self._pending_entry_data
+        ):
+            return self.async_abort(reason=_route_abort_reason())
+
         if user_input is None:
             return self.async_show_form(
                 step_id="reload_notice", data_schema=vol.Schema({})
@@ -306,6 +268,8 @@ class TrafikinfoSEConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     def _reuse_api_key_from_existing_entry(self) -> str | None:
         """Return the API key from an existing config entry, if any."""
         for entry in self.hass.config_entries.async_entries(DOMAIN):
+            if is_route_entry(entry) and get_route_phase() is not RoutePhase.WARNING:
+                continue
             key = str(entry.data.get(CONF_API_KEY, "")).strip()
             if key:
                 return key
@@ -357,6 +321,12 @@ class TrafikinfoSEConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_reauth_confirm(self, user_input: dict[str, Any] | None = None):
         """Validate and store a replacement Trafikverket API key."""
+        is_route = self.source == config_entries.SOURCE_REAUTH and is_route_entry(
+            self._get_reauth_entry()
+        )
+        if is_route and get_route_phase() is not RoutePhase.WARNING:
+            return self.async_abort(reason="route_updates_ended")
+
         errors: dict[str, str] = {}
         if user_input is not None:
             api_key = str(user_input.get(CONF_API_KEY, "")).strip()
@@ -376,7 +346,10 @@ class TrafikinfoSEConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 except Exception:
                     _LOGGER.exception("Unexpected exception during reauthentication")
                     errors["base"] = "unknown"
-                else:
+                # A key check started in January can finish after the cutoff.
+                if is_route and get_route_phase() is not RoutePhase.WARNING:
+                    return self.async_abort(reason="route_updates_ended")
+                if not errors:
                     return self.async_update_reload_and_abort(
                         self._get_reauth_entry(),
                         data_updates={CONF_API_KEY: api_key},
@@ -390,7 +363,12 @@ class TrafikinfoSEConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
 
     async def async_step_entry_kind(self, user_input: dict[str, Any] | None = None):
-        """Choose whether this entry tracks incidents or a TravelTimeRoute."""
+        """Choose the type of traffic information to track."""
+        if (
+            user_input
+            and user_input.get(CONF_ENTRY_KIND) == ENTRY_KIND_TRAVEL_TIME_ROUTE
+        ):
+            return self.async_abort(reason=_route_abort_reason())
         if not self._api_key:
             return await self.async_step_user()
 
@@ -403,12 +381,9 @@ class TrafikinfoSEConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 ENTRY_KIND_INCIDENT,
                 ENTRY_KIND_ROAD_CONDITION,
                 ENTRY_KIND_TRAFFIC_FLOW,
-                ENTRY_KIND_TRAVEL_TIME_ROUTE,
             ):
                 entry_kind = ENTRY_KIND_INCIDENT
             self._entry_kind = entry_kind
-            if entry_kind == ENTRY_KIND_TRAVEL_TIME_ROUTE:
-                return await self.async_step_travel_time_route_scope()
             if entry_kind == ENTRY_KIND_TRAFFIC_FLOW:
                 return await self.async_step_traffic_flow_scope()
             return await self.async_step_filter_mode()
@@ -755,144 +730,18 @@ class TrafikinfoSEConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             title=title or entry.title,
         )
 
-    async def async_step_travel_time_route_scope(
-        self, user_input: dict[str, Any] | None = None
-    ):
-        """Choose how to filter the TravelTimeRoute catalog."""
-        if not self._api_key:
-            return await self.async_step_user()
-
-        errors: dict[str, str] = {}
-        if user_input is not None:
-            county_no = str(
-                user_input.get(CONF_ROUTE_CATALOG_COUNTY, COUNTY_ALL) or COUNTY_ALL
-            )
-            if county_no not in COUNTIES and county_no != COUNTY_ALL:
-                county_no = COUNTY_ALL
-
-            try:
-                routes = await async_fetch_route_catalog(
-                    self.hass,
-                    self._api_key,
-                    county_no=None if county_no == COUNTY_ALL else county_no,
-                )
-            except TrafikinfoAuthenticationError:
-                errors["base"] = "invalid_auth"
-            except TrafikinfoAPIError:
-                errors["base"] = "cannot_connect"
-            except Exception as err:  # noqa: BLE001
-                _LOGGER.exception("Unexpected error fetching route catalog: %s", err)
-                errors["base"] = "unknown"
-            else:
-                if not routes:
-                    errors["base"] = "no_routes_found"
-                else:
-                    self._route_catalog_county = county_no
-                    self._route_catalog = routes
-                    return await self.async_step_travel_time_route()
-
-        schema = vol.Schema(
-            {
-                vol.Required(
-                    CONF_ROUTE_CATALOG_COUNTY, default=self._route_catalog_county
-                ): selector(
-                    {
-                        "select": {
-                            "options": self._route_catalog_county_options(),
-                            "mode": "dropdown",
-                        }
-                    }
-                )
-            }
-        )
-        return self.async_show_form(
-            step_id="travel_time_route_scope",
-            data_schema=schema,
-            errors=errors,
-        )
-
-    async def async_step_travel_time_route(
-        self, user_input: dict[str, Any] | None = None
-    ):
-        """Select one TravelTimeRoute from the discovered catalog."""
-        if not self._api_key or not self._route_catalog:
-            return await self.async_step_travel_time_route_scope()
-
-        errors: dict[str, str] = {}
-        if user_input is not None:
-            route_id = str(user_input.get(CONF_ROUTE_ID, "")).strip()
-            route = self._route_by_id(route_id)
-            raw_name = str(user_input.get(CONF_NAME) or "").strip()
-            if route is None:
-                errors["base"] = "invalid_route"
-            else:
-                title = raw_name or route.name
-                data = {
-                    CONF_API_KEY: self._api_key,
-                    CONF_ENTRY_KIND: ENTRY_KIND_TRAVEL_TIME_ROUTE,
-                    CONF_ROUTE_ID: route.route_id,
-                    CONF_ROUTE_NAME: route.name,
-                    CONF_ROUTE_COUNTY_NO: route.county_no,
-                    CONF_ROUTE_CATALOG_COUNTY: self._route_catalog_county,
-                }
-                return self._show_reload_notice_step(title=title, data=data)
-
-        route_options = [
-            {"label": self._route_option_label(route), "value": route.route_id}
-            for route in self._route_catalog
-        ]
-        default_route = route_options[0]["value"] if route_options else ""
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_ROUTE_ID, default=default_route): selector(
-                    {
-                        "select": {
-                            "options": route_options,
-                            "mode": "dropdown",
-                        }
-                    }
-                ),
-                vol.Optional(CONF_NAME, default=""): str,
-            }
-        )
-        return self.async_show_form(
-            step_id="travel_time_route",
-            data_schema=schema,
-            errors=errors,
-        )
-
     async def async_step_reconfigure(self, user_input: dict[str, Any] | None = None):
         """Handle reconfigure initiated from the UI on an existing entry."""
         entry = self.hass.config_entries.async_get_entry(self.context.get("entry_id"))
         if entry is None:
             return self.async_abort(reason="entry_not_found")
 
+        if is_route_entry(entry):
+            return self.async_abort(reason=_route_abort_reason())
+
         # Store entry and defaults for later steps
         self._reconfigure_entry = entry
         entry_kind = str(entry.data.get(CONF_ENTRY_KIND, ENTRY_KIND_INCIDENT))
-        if entry_kind == ENTRY_KIND_TRAVEL_TIME_ROUTE:
-            self._entry_kind = ENTRY_KIND_TRAVEL_TIME_ROUTE
-            current_route_county = entry.data.get(
-                CONF_ROUTE_CATALOG_COUNTY, entry.data.get(CONF_ROUTE_COUNTY_NO)
-            )
-            current_route_county = str(current_route_county or COUNTY_ALL)
-            if (
-                current_route_county not in COUNTIES
-                and current_route_county != COUNTY_ALL
-            ):
-                current_route_county = COUNTY_ALL
-
-            self._reconfigure_defaults = {
-                CONF_ROUTE_CATALOG_COUNTY: current_route_county,
-                CONF_ROUTE_ID: str(entry.data.get(CONF_ROUTE_ID, "")).strip(),
-                CONF_ROUTE_NAME: str(entry.data.get(CONF_ROUTE_NAME, "")).strip(),
-                CONF_NAME: entry.title
-                or str(entry.data.get(CONF_ROUTE_NAME, "")).strip()
-                or "Trafikinfo SE",
-            }
-            self._api_key = str(entry.data.get(CONF_API_KEY, "")).strip() or None
-            return await self.async_step_reconfigure_travel_time_route_scope()
-
         if entry_kind == ENTRY_KIND_TRAFFIC_FLOW:
             self._entry_kind = ENTRY_KIND_TRAFFIC_FLOW
             self._api_key = str(entry.data.get(CONF_API_KEY, "")).strip() or None
@@ -1250,156 +1099,6 @@ class TrafikinfoSEConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=schema,
             errors=errors,
             description_placeholders={"trafikverket_map_url": _TRAFIKVERKET_MAP_URL},
-        )
-
-    async def async_step_reconfigure_travel_time_route_scope(
-        self, user_input: dict[str, Any] | None = None
-    ):
-        """Reconfigure which part of the TravelTimeRoute catalog to browse."""
-        if self._reconfigure_entry is None:
-            return self.async_abort(reason="entry_not_found")
-
-        errors: dict[str, str] = {}
-        if user_input is not None:
-            county_no = str(
-                user_input.get(
-                    CONF_ROUTE_CATALOG_COUNTY,
-                    self._reconfigure_defaults.get(
-                        CONF_ROUTE_CATALOG_COUNTY, COUNTY_ALL
-                    ),
-                )
-                or COUNTY_ALL
-            )
-            if county_no not in COUNTIES and county_no != COUNTY_ALL:
-                county_no = COUNTY_ALL
-
-            api_key = str(
-                self._reconfigure_entry.data.get(CONF_API_KEY, self._api_key or "")
-            ).strip()
-            try:
-                routes = await async_fetch_route_catalog(
-                    self.hass,
-                    api_key,
-                    county_no=None if county_no == COUNTY_ALL else county_no,
-                )
-            except TrafikinfoAuthenticationError:
-                errors["base"] = "invalid_auth"
-            except TrafikinfoAPIError:
-                errors["base"] = "cannot_connect"
-            except Exception as err:  # noqa: BLE001
-                _LOGGER.exception(
-                    "Unexpected error fetching route catalog during reconfigure: %s",
-                    err,
-                )
-                errors["base"] = "unknown"
-            else:
-                if not routes:
-                    errors["base"] = "no_routes_found"
-                else:
-                    self._route_catalog_county = county_no
-                    self._route_catalog = routes
-                    return await self.async_step_reconfigure_travel_time_route()
-
-        default_county = str(
-            self._reconfigure_defaults.get(CONF_ROUTE_CATALOG_COUNTY, COUNTY_ALL)
-            or COUNTY_ALL
-        )
-        schema = vol.Schema(
-            {
-                vol.Required(
-                    CONF_ROUTE_CATALOG_COUNTY, default=default_county
-                ): selector(
-                    {
-                        "select": {
-                            "options": self._route_catalog_county_options(),
-                            "mode": "dropdown",
-                        }
-                    }
-                )
-            }
-        )
-        return self.async_show_form(
-            step_id="reconfigure_travel_time_route_scope",
-            data_schema=schema,
-            errors=errors,
-        )
-
-    async def async_step_reconfigure_travel_time_route(
-        self, user_input: dict[str, Any] | None = None
-    ):
-        """Reconfigure the selected TravelTimeRoute."""
-        if self._reconfigure_entry is None:
-            return self.async_abort(reason="entry_not_found")
-        if not self._route_catalog:
-            return await self.async_step_reconfigure_travel_time_route_scope()
-
-        entry = self._reconfigure_entry
-        errors: dict[str, str] = {}
-        if user_input is not None:
-            route_id = str(user_input.get(CONF_ROUTE_ID, "")).strip()
-            route = self._route_by_id(route_id)
-            raw_name = str(user_input.get(CONF_NAME) or "").strip()
-            if route is None:
-                errors["base"] = "invalid_route"
-            else:
-                old_route_id = str(entry.data.get(CONF_ROUTE_ID, "")).strip()
-                new_data = dict(entry.data)
-                new_data.update(
-                    {
-                        CONF_ENTRY_KIND: ENTRY_KIND_TRAVEL_TIME_ROUTE,
-                        CONF_ROUTE_ID: route.route_id,
-                        CONF_ROUTE_NAME: route.name,
-                        CONF_ROUTE_COUNTY_NO: route.county_no,
-                        CONF_ROUTE_CATALOG_COUNTY: self._route_catalog_county,
-                    }
-                )
-                new_options = dict(entry.options)
-                if old_route_id and old_route_id != route.route_id:
-                    self._remove_route_registry_entities(entry, old_route_id)
-
-                return self.async_update_reload_and_abort(
-                    entry=entry,
-                    data=new_data,
-                    options=new_options,
-                    reason="reconfigured_successful",
-                    title=self._route_title_for_reconfigure(entry, route, raw_name),
-                )
-
-        current_route_id = str(
-            self._reconfigure_defaults.get(CONF_ROUTE_ID, "") or ""
-        ).strip()
-        route_ids = {route.route_id for route in self._route_catalog}
-        if current_route_id not in route_ids and self._route_catalog:
-            current_route_id = self._route_catalog[0].route_id
-
-        route_options = [
-            {"label": self._route_option_label(route), "value": route.route_id}
-            for route in self._route_catalog
-        ]
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_ROUTE_ID, default=current_route_id): selector(
-                    {
-                        "select": {
-                            "options": route_options,
-                            "mode": "dropdown",
-                        }
-                    }
-                ),
-                vol.Optional(
-                    CONF_NAME,
-                    default=str(
-                        self._reconfigure_defaults.get(
-                            CONF_NAME, entry.title or "Trafikinfo SE"
-                        )
-                    ),
-                ): str,
-            }
-        )
-        return self.async_show_form(
-            step_id="reconfigure_travel_time_route",
-            data_schema=schema,
-            errors=errors,
         )
 
     async def async_step_reconfigure_filter_mode(
@@ -2091,7 +1790,7 @@ class TrafikinfoSEOptionsFlowHandler(config_entries.OptionsFlow):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
         """Choose filter mode, then go to a mode-specific step (interactive UI)."""
-        if self._entry_kind == ENTRY_KIND_TRAVEL_TIME_ROUTE:
+        if is_route_entry(self._config_entry):
             return await self.async_step_route(user_input)
         if self._entry_kind == ENTRY_KIND_TRAFFIC_FLOW:
             return await self.async_step_traffic_flow(user_input)
@@ -2122,7 +1821,10 @@ class TrafikinfoSEOptionsFlowHandler(config_entries.OptionsFlow):
         return self.async_show_form(step_id="init", data_schema=schema)
 
     async def async_step_route(self, user_input: dict[str, Any] | None = None):
-        """Options for TravelTimeRoute entries."""
+        """Allow renaming only while the route still provides data."""
+        if get_route_phase() is not RoutePhase.WARNING:
+            return self.async_abort(reason="route_updates_ended")
+
         default_name = (
             self._config_entry.title
             or str(self._config_entry.data.get(CONF_ROUTE_NAME, "")).strip()
